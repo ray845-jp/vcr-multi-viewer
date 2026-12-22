@@ -57,7 +57,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
             videoId: parsed.id,
             width: '100%',
             height: '100%',
-            playerVars: { playsinline: 1, rel: 0, origin: window.location.origin },
+            playerVars: { playsinline: 1, rel: 0, cc_load_policy: 0, origin: window.location.origin },
             events: {
               onReady: () => {
                 playerRef.current = {
@@ -65,6 +65,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
                   seek: s => player.seekTo(Math.max(0, s), true),
                   play: () => player.playVideo(),
                   pause: () => player.pauseVideo(),
+                  getState: () => player.getPlayerState(),
                   mute: value => value ? player.mute() : player.unMute(),
                   setVolume: value => player.setVolume(value),
                 };
@@ -89,6 +90,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
               seek: s => player.seek(s),
               play: () => player.play(),
               pause: () => player.pause(),
+              getState: () => player.isPaused() ? 2 : 1,
               mute: value => player.setMuted(value),
               setVolume: value => player.setVolume(value / 100),
             };
@@ -158,36 +160,88 @@ export default function App() {
   const reportError = useCallback((id, message) => setStatus(message), []);
   const reportTime = useCallback(() => {}, []);
 
-  const lastMasterSample = useRef(null);
+  const playerSamples = useRef({});
   useEffect(() => {
-    lastMasterSample.current = null;
+    playerSamples.current = {};
     const timer = setInterval(() => {
-      const master = players.current[effectiveMaster];
-      if (!master || syncBusy.current) return;
-      try {
-        const current = master.getTime();
-        const now = Date.now();
-        if (!Number.isFinite(current)) return;
-        setTime(current);
-        const previous = lastMasterSample.current;
+      const now = Date.now();
+      const samples = playerSamples.current;
+      const active = [];
+
+      // Read every player, so any archive can become the temporary sync source.
+      slots.forEach(slot => {
+        const player = players.current[slot.id];
+        if (!player) return;
+        try {
+          const current = player.getTime();
+          const state = player.getState?.();
+          if (!Number.isFinite(current)) return;
+          active.push({ id: slot.id, current, state, offset: slot.offset || 0 });
+        } catch {}
+      });
+
+      if (syncBusy.current) {
+        active.forEach(item => { samples[item.id] = { time: item.current, state: item.state, at: now }; });
+        return;
+      }
+
+      let source = null;
+      let eventType = null;
+      for (const item of active) {
+        const previous = samples[item.id];
         if (previous) {
-          const expected = previous.time + (now - previous.at) / 1000;
-          // A large discontinuity indicates a manual seek in the master player.
-          if (Math.abs(current - expected) > 1.5) {
-            const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
-            syncBusy.current = true;
-            slots.forEach(s => {
-              if (s.id === effectiveMaster) return;
-              const p = players.current[s.id];
-              const target = current + s.offset - masterOffset;
-              if (p && target >= 0) { try { p.seek(target); } catch {} }
-            });
-            setTimeout(() => { syncBusy.current = false; }, 900);
+          const elapsed = (now - previous.at) / 1000;
+          const expected = previous.time + (previous.state === 1 ? elapsed : 0);
+          if (Math.abs(item.current - expected) > 1.8) {
+            source = item;
+            eventType = 'seek';
+            break;
+          }
+          if (item.state !== undefined && previous.state !== undefined &&
+              (item.state === 1 || item.state === 2) &&
+              (previous.state === 1 || previous.state === 2) &&
+              item.state !== previous.state) {
+            source = item;
+            eventType = item.state === 1 ? 'play' : 'pause';
+            break;
           }
         }
-        lastMasterSample.current = { time: current, at: now };
-      } catch {}
-    }, 350);
+      }
+
+      // Refresh baselines before applying commands, including during the lock.
+      active.forEach(item => { samples[item.id] = { time: item.current, state: item.state, at: now }; });
+      if (source && eventType) {
+        syncBusy.current = true;
+        const sourceOffset = source.offset;
+        const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
+        if (eventType === 'seek') {
+          const logicalTime = source.current - sourceOffset + masterOffset;
+          setTime(Math.max(0, logicalTime));
+        }
+        active.forEach(item => {
+          if (item.id === source.id) return;
+          const player = players.current[item.id];
+          if (!player) return;
+          try {
+            if (eventType === 'seek') {
+              const target = source.current + item.offset - sourceOffset;
+              if (target >= 0) player.seek(target);
+            } else if (eventType === 'play') {
+              player.play();
+            } else {
+              player.pause();
+            }
+          } catch {}
+        });
+        setTimeout(() => { syncBusy.current = false; }, 850);
+      }
+
+      const master = active.find(item => item.id === effectiveMaster);
+      if (master && !source) {
+        const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
+        setTime(Math.max(0, master.current));
+      }
+    }, 300);
     return () => clearInterval(timer);
   }, [effectiveMaster, slots]);
 

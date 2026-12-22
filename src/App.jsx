@@ -69,6 +69,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
                   setVolume: value => player.setVolume(value),
                 };
                 onReady(slot.id, playerRef.current);
+                playerRef.current.mute(slot.muted);
               },
               onError: e => onError(slot.id, 'YouTube再生エラー (' + e.data + ')'),
             },
@@ -92,6 +93,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
               setVolume: value => player.setVolume(value / 100),
             };
             onReady(slot.id, playerRef.current);
+            playerRef.current.mute(slot.muted);
           });
         }
       } catch (e) { if (!cancelled) onError(slot.id, e.message || '読み込みエラー'); }

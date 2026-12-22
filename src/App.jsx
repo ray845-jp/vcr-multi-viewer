@@ -116,7 +116,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
   return <div className="video-frame">
     <div className="player-host" ref={hostRef} />
     {!parsed && <div className="player-placeholder"><span>▶</span><b>アーカイブURLを追加してください</b><small>YouTube または Twitch のVOD URL</small></div>}
-    <div className="video-overlay"><span>{isMaster ? 'MASTER' : 'VIEW ' + (index + 1)}</span><span>{parsed?.platform?.toUpperCase() || 'EMPTY'}</span></div>
+    <div className="video-overlay"><span>{'SYNC ' + (index + 1)}</span><span>{parsed?.platform?.toUpperCase() || 'EMPTY'}</span></div>
   </div>;
 }
 
@@ -316,7 +316,6 @@ export default function App() {
           <div className="card-controls">
             <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />
             <div className="card-actions">
-              <button className={slot.id === effectiveMaster ? 'active' : ''} onClick={() => setMaster(slot.id)}>{slot.id === effectiveMaster ? '★ MASTER' : 'MASTERにする'}</button>
               <button onClick={() => updateSlot(slot.id, { muted: !slot.muted })}>{slot.muted ? 'ミュート' : '音声ON'}</button>
               <button className="danger-quiet" onClick={() => removeSlot(slot.id)} aria-label="削除">×</button>
             </div>
@@ -327,7 +326,7 @@ export default function App() {
       {slots.length < 9 && <button className="add-tile" onClick={() => document.querySelector('.url-entry input')?.focus()}><span>＋</span> アーカイブを追加</button>}
     </section>
     <section className="sync-dock">
-      <div className="sync-heading"><div><span className="eyebrow">MASTER TIMELINE</span><h2>同期コントロール</h2></div><div className="master-indicator">● MASTER ACTIVE</div></div>
+      <div className="sync-heading"><div><span className="eyebrow">SYNC TIMELINE</span><h2>同期コントロール</h2></div><div className="master-indicator">● ALL PLAYER SYNC</div></div>
       <div className="timeline-row"><strong>{formatTime(time)}</strong><input aria-label="マスター再生位置（秒）" type="number" min="0" value={Math.floor(time)} onChange={e => seekAll(Math.max(0, Number(e.target.value) || 0))} /><button onClick={() => seekAll(Math.max(0, time - 10))}>−10秒</button><button onClick={() => seekAll(time + 10)}>＋10秒</button><button className="primary" onClick={playAll}>全画面再生</button><button onClick={pauseAll}>全画面停止</button></div>
       <div className="status-line"><span className="status-dot" />{status}<span className="status-spacer" />同期は手動で登録した時間差を基準にします</div>
     </section>

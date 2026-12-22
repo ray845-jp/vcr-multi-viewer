@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { createTransport, captureOffsets } from './transport.js';
 import { loadPlayerApi } from './playerApi.js';
 import { blankSlot, readSession, writeSession } from './session.js';
 import { parseChatReplay, messagesAt, loadChat, saveChat, deleteChat } from './chatReplay.js';
@@ -21,7 +22,7 @@ function parseArchive(input) {
   return null;
 }
 
-function ArchivePlayer({ slot, startTime, onReady, onUnready, onError }) {
+function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTransport, onBlocked }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const slotRef = useRef(slot);
@@ -60,6 +61,10 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError }) {
         api.mute(slotRef.current.muted);
       } catch {}
       registered = true;
+      const iframe = host.querySelector('iframe');
+      if (iframe && !/(^|;)\s*autoplay(?:\s|;|$)/.test(iframe.getAttribute('allow') || '')) {
+        iframe.setAttribute('allow', [iframe.getAttribute('allow'), 'autoplay'].filter(Boolean).join('; '));
+      }
       setError('');
       setLoading(false);
       onReady(slot.id, api, start);
@@ -86,6 +91,12 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError }) {
                   setVolume: value => p.setVolume(value),
                 });
               },
+              onStateChange: e => {
+                if (cancelled || !registered) return;
+                if (e.data === 1) onTransport(slot.id, 'play');
+                if (e.data === 2) onTransport(slot.id, 'pause');
+              },
+              onAutoplayBlocked: () => { if (!cancelled) onBlocked(slot.id); },
               onError: e => fail('YouTube再生エラー (' + e.data + ')'),
             },
           });
@@ -99,6 +110,10 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError }) {
             muted: true, parent: [window.location.hostname || 'localhost'],
             time: toTwitchTime(start),
           });
+          const events = window.Twitch.Player;
+          rawPlayer.addEventListener(events.PLAY, () => { if (!cancelled && registered) onTransport(slot.id, 'play'); });
+          rawPlayer.addEventListener(events.PAUSE, () => { if (!cancelled && registered) onTransport(slot.id, 'pause'); });
+          rawPlayer.addEventListener(events.PLAYBACK_BLOCKED, () => { if (!cancelled) onBlocked(slot.id); });
           rawPlayer.addEventListener(window.Twitch.Player.READY, () => {
             if (cancelled) return;
             const p = rawPlayer;
@@ -122,7 +137,7 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError }) {
       playerRef.current = null;
       host.replaceChildren();
     };
-  }, [parsed, slot.id, retry, onReady, onUnready, onError]);
+  }, [parsed, slot.id, retry, onReady, onUnready, onError, onTransport, onBlocked]);
 
   useEffect(() => {
     try {
@@ -226,7 +241,7 @@ function YouTubeChat({ parsed, currentTime }) {
     </div>
     {messages && <div className="chat-message-list" ref={listRef} aria-label="再生位置のチャット">
       {visible.length === 0 ? <p>この再生位置までにチャットはありません。</p> : visible.map((m, i) => <div className="chat-message" key={m.time + '-' + m.author + '-' + i}>
-        <time>{formatTime(m.time)}</time> <strong>{m.author}</strong> {m.donation && <span className="chat-donation">{m.donation} </span>}{m.body}
+        <strong>{m.author}</strong> {m.donation && <span className="chat-donation">{m.donation} </span>}{m.body}
       </div>)}
     </div>}
   </div>;
@@ -266,7 +281,16 @@ export default function App() {
   const positionRef = useRef({ ...initial.positions });
   const startupRef = useRef({});
   const players = useRef({});
-  const syncBusy = useRef(false);
+  const syncBusy = useRef(0);
+  const [calibrating, setCalibrating] = useState(false);
+  const calibrationRef = useRef(false);
+  const [, setGroupPlaying] = useState(false);
+  const [notice, setNotice] = useState('');
+  const transportRef = useRef(null);
+  if (!transportRef.current) transportRef.current = createTransport(() => players.current, setGroupPlaying);
+  const playerSamples = useRef({});
+  const onTransport = useCallback((id, action) => transportRef.current.native(id, action), []);
+  const onBlocked = useCallback(() => setNotice('ブラウザが一部の再生を制限しました。上部の「全動画再生」を押してください。'), []);
   const effectiveMaster = masterId && slots.some(s => s.id === masterId) ? masterId : slots[0]?.id;
   const effectiveChat = slots.some(s => s.id === chatSlotId) ? chatSlotId : slots[0]?.id;
   const sessionRef = useRef(null);
@@ -297,17 +321,18 @@ export default function App() {
   const registerPlayer = useCallback((id, player, start) => {
     players.current[id] = player;
     startupRef.current[id] = { start, until: Date.now() + 4000 };
+    transportRef.current.ready(id);
     setStatus('プレイヤーを読み込みました');
   }, []);
   const unregisterPlayer = useCallback((id, player) => {
     if (players.current[id] === player) {
       delete players.current[id];
       delete startupRef.current[id];
+      transportRef.current.remove(id);
     }
   }, []);
   const reportError = useCallback((id, message) => setStatus(message), []);
 
-  const playerSamples = useRef({});
   useEffect(() => {
     playerSamples.current = {};
     const timer = setInterval(() => {
@@ -347,12 +372,13 @@ export default function App() {
         const sec = Math.floor(item.current);
         if (nextPositions[item.id] !== sec) { nextPositions[item.id] = sec; changed = true; }
       });
-      if (changed && !syncBusy.current) {
+      if (changed && (calibrationRef.current || now >= syncBusy.current)) {
         positionRef.current = nextPositions;
         setPositions(nextPositions);
         persist();
       }
-      if (syncBusy.current) {
+      setAudioActiveIds(active.filter(item => item.state === 1 && slots.some(s => s.id === item.id && !s.muted && (s.volume ?? 70) > 0)).map(item => item.id));
+      if (calibrationRef.current || now < syncBusy.current) {
         active.forEach(item => { samples[item.id] = { time: item.current, state: item.state, at: now }; });
         return;
       }
@@ -369,35 +395,28 @@ export default function App() {
             eventType = 'seek';
             break;
           }
-          if (item.state !== undefined && previous.state !== undefined &&
-              (item.state === 1 || item.state === 2) &&
-              (previous.state === 1 || previous.state === 2 || previous.state === 5 || previous.state === -1) &&
-              (item.state === 1 ? previous.state !== 1 : previous.state === 1)) {
-            source = item;
-            eventType = item.state === 1 ? 'play' : 'pause';
-            break;
-          }
         }
       }
 
       // Refresh baselines before applying commands, including during the lock.
       active.forEach(item => { samples[item.id] = { time: item.current, state: item.state, at: now }; });
       if (source && eventType) {
-        syncBusy.current = true;
+        syncBusy.current = Date.now() + 1800;
         const sourceOffset = source.offset;
         const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
         if (eventType === 'seek') {
           const logicalTime = source.current - sourceOffset + masterOffset;
           setTime(Math.max(0, logicalTime));
         }
-        active.forEach(item => {
+        slots.forEach(item => {
           if (item.id === source.id) return;
           const player = players.current[item.id];
           if (!player) return;
           try {
             if (eventType === 'seek') {
-              const target = source.current + item.offset - sourceOffset;
+              const target = source.current + (item.offset || 0) - sourceOffset;
               if (target >= 0) {
+                transportRef.current.seek(item.id);
                 player.seek(target);
                 positionRef.current[item.id] = Math.floor(target);
               }
@@ -412,10 +431,10 @@ export default function App() {
           setPositions({ ...positionRef.current });
           persist();
         }
-        setTimeout(() => { syncBusy.current = false; }, 850);
+
       }
 
-      setAudioActiveIds(active.filter(item => item.state === 1 && !slots.find(s => s.id === item.id)?.muted).map(item => item.id));
+
       const master = active.find(item => item.id === effectiveMaster);
       if (master && !source) {
         const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
@@ -427,6 +446,7 @@ export default function App() {
 
   const updateSlot = (id, patch) => setSlots(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
   const addArchive = () => {
+    if (calibrationRef.current) return;
     const parsed = parseArchive(urlInput);
     if (!parsed) { setStatus('URLを認識できません。YouTubeまたはTwitchのVOD URLを確認してください'); return; }
     if (slots.length >= 9) { setStatus('登録できるアーカイブは最大9件です'); return; }
@@ -442,6 +462,7 @@ export default function App() {
   };
   const removeSlot = id => {
     delete players.current[id];
+    transportRef.current.remove(id);
     setSlots(prev => prev.filter(s => s.id !== id));
     delete startupRef.current[id];
     delete positionRef.current[id];
@@ -451,17 +472,17 @@ export default function App() {
 
   const seekAll = (masterSeconds) => {
     const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
-    syncBusy.current = true;
+    syncBusy.current = Date.now() + 1800;
     slots.forEach(s => {
       const p = players.current[s.id];
       if (!p) return;
       const target = masterSeconds + s.offset - masterOffset;
-      if (target >= 0) { try { p.seek(target); positionRef.current[s.id] = Math.floor(target); } catch {} }
+      if (target >= 0) { try { transportRef.current.seek(s.id); p.seek(target); positionRef.current[s.id] = Math.floor(target); } catch {} }
     });
     setPositions({ ...positionRef.current });
     persist();
     setTime(masterSeconds);
-    setTimeout(() => { syncBusy.current = false; }, 900);
+
   };
   const setMaster = id => {
     const newOffset = slots.find(s => s.id === id)?.offset || 0;
@@ -469,29 +490,54 @@ export default function App() {
     setMasterId(id);
     setStatus('マスターを切り替えました。同期関係は維持されます');
   };
-  const alignSlot = id => {
-    const master = players.current[effectiveMaster], target = players.current[id];
-    if (!master || !target) { setStatus('両方のプレイヤーが読み込み完了してから同期してください'); return; }
-    try {
-      const delta = target.getTime() - master.getTime();
-      const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
-      updateSlot(id, { offset: delta + masterOffset });
-      setStatus('現在の再生位置を同期基準として登録しました');
-    } catch { setStatus('再生位置を取得できませんでした'); }
+  const playAll = () => { setNotice(''); transportRef.current.group('play'); };
+  const pauseAll = () => { setNotice(''); transportRef.current.group('pause'); };
+  const beginCalibration = () => {
+    if (slots.filter(s => s.url).length < 2) { setNotice('同期設定には動画が2本以上必要です。'); return; }
+    calibrationRef.current = true;
+    transportRef.current.mode(true);
+    syncBusy.current = 0;
+    playerSamples.current = {};
+    Object.values(players.current).forEach(p => { try { p.pause(); } catch {} });
+    setCalibrating(true); setMenuOpen(false);
+    setNotice('基準動画に合わせて各動画のシークバーを個別に調整し、全動画を停止して「同期中・完了」を押してください。');
   };
-  const adjustOffset = (id, amount) => updateSlot(id, { offset: (slots.find(s => s.id === id)?.offset || 0) + amount });
-  const playAll = () => slots.forEach(s => { try { players.current[s.id]?.play(); } catch {} });
-  const pauseAll = () => slots.forEach(s => { try { players.current[s.id]?.pause(); } catch {} });
+  const finishCalibration = () => {
+    try {
+      const result = captureOffsets(slots, players.current, effectiveMaster);
+      positionRef.current = Object.fromEntries(Object.entries(result.times).map(([id,t])=>[id,Math.floor(t)]));
+      setPositions({...positionRef.current});
+      setTime(result.times[effectiveMaster]);
+      playerSamples.current = {};
+      setSlots(result.slots);
+      calibrationRef.current = false; transportRef.current.mode(false); setCalibrating(false);
+      setNotice('同期位置を保存しました。以降はすべての動画が連動します。');
+    } catch(e) { setNotice(e.message || '同期位置を取得できませんでした。'); }
+  };
+  const cancelCalibration = () => {
+    calibrationRef.current = false; transportRef.current.mode(false); setCalibrating(false);
+    playerSamples.current = {};
+    Object.values(players.current).forEach(p => { try { p.pause(); } catch {} });
+    const p = players.current[effectiveMaster];
+    try { if (p) seekAll(p.getTime()); } catch {}
+    setNotice('同期設定を取り消しました。以前の時間差を維持します。');
+  };
   const layoutClass = slots.length <= 1 ? 'one' : slots.length === 2 ? 'two' : slots.length <= 4 ? 'four' : slots.length <= 6 ? 'six' : 'nine';
 
   return <main className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">V</div><div><h1>VCR MULTI VIEWER</h1><p>SYNCED ARCHIVE WORKSPACE</p></div></div>
-      <div className="top-meta"><span className="count-pill">{slots.length} / 9</span><button className="menu-button" onClick={() => setMenuOpen(v => !v)}>☰ メニュー</button></div>
+      <div className="top-meta">{calibrating ? <><button className="calibration-active" onClick={finishCalibration}>● 同期中・完了</button><button className="menu-button" onClick={cancelCalibration}>取消</button></> : <><button className="group-play" onClick={playAll} title="すべての動画を再生">▶ 全動画再生</button><button className="menu-button" onClick={pauseAll} title="すべての動画を一時停止">Ⅱ 停止</button></>}<span className="count-pill">{slots.length} / 9</span><button className="menu-button" onClick={() => setMenuOpen(v => !v)}>☰ メニュー</button></div>
     </header>
-    {menuOpen && <div className="settings-menu"><div className="settings-head"><strong>同期設定</strong><button onClick={() => setMenuOpen(false)}>閉じる ×</button></div><p>最初に各動画の同じ場面を表示し、「現在位置を基準に登録」を押してください。以降は自動でシーク・再生を同期します。</p><label>基準動画 <select value={effectiveMaster || ""} onChange={e => setMaster(e.target.value)}>{slots.map((s,i) => <option key={s.id} value={s.id}>{i+1}. {s.title || "アーカイブ"}</option>)}</select></label><div className="settings-slots">{slots.filter(s => s.id !== effectiveMaster).map((s,i) => <div className="settings-slot" key={s.id}><span>{s.title || "アーカイブ " + (i+1)}<small> 差分 {s.offset >= 0 ? "+" : "−"}{formatTime(Math.abs(s.offset || 0))}</small></span><button onClick={() => adjustOffset(s.id,-10)}>−10秒</button><button onClick={() => adjustOffset(s.id,10)}>＋10秒</button><button onClick={() => alignSlot(s.id)}>現在位置を基準に登録</button></div>)}</div><div className="settings-footer"><button onClick={playAll}>すべて再生</button><button onClick={pauseAll}>すべて停止</button><button onClick={() => seekAll(time)}>現在時刻に揃える</button><span>{status}</span></div></div>}
+    {menuOpen && <div className="settings-menu">
+      <div className="settings-head"><strong>同期設定</strong><button onClick={() => setMenuOpen(false)}>閉じる ×</button></div>
+      <p>基準動画を選択して同期設定を開始すると、各動画のシークバーを独立して調整できます。同じ場面に合わせたら画面上部の「同期中・完了」で全動画の時間差を一括保存します。</p>
+      <label>基準動画 <select disabled={calibrating} value={effectiveMaster || ''} onChange={e=>setMaster(e.target.value)}>{slots.filter(s=>s.url).map((s,i)=><option key={s.id} value={s.id}>{i+1}. {s.title || 'アーカイブ'}</option>)}</select></label>
+      <div className="settings-footer"><button className="primary" disabled={calibrating} onClick={beginCalibration}>同期設定を開始</button><span>{status}</span></div>
+    </div>}
+    {notice && <div className={'sync-notice'+(calibrating?' editing':'')} role="status"><span>{notice}</span>{!calibrating && <button onClick={()=>setNotice('')} aria-label="通知を閉じる">×</button>}</div>}
     <section className="toolbar">
-      <div className="url-entry"><span className="url-icon">↗</span><input value={urlInput} onChange={e => setUrlInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && addArchive()} placeholder="YouTube / Twitch アーカイブURLを貼り付け" /><button onClick={addArchive}>＋ 追加</button></div>
+      <div className="url-entry"><span className="url-icon">↗</span><input value={urlInput} onChange={e => setUrlInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && addArchive()} placeholder="YouTube / Twitch アーカイブURLを貼り付け" /><button disabled={calibrating} onClick={addArchive}>＋ 追加</button></div>
       <div className="toolbar-hint">YouTube VOD・Twitch VOD に対応</div>
     </section>
     <section className="workspace">
@@ -499,8 +545,9 @@ export default function App() {
         <div className="video-area">
           <div className={'video-grid ' + layoutClass}>
             {slots.map((slot, index) => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id}>
-              <ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} />
+              <ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} />
               <div className="card-controls">
+                {calibrating && <span className={'calibration-label'+(slot.id===effectiveMaster?' reference':'')}>{slot.id===effectiveMaster?'基準':'調整'}</span>}
                 <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />
                 <div className="card-actions">
                   {parseArchive(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title={slot.url} aria-label="元の動画を開く">↗</a>}
@@ -508,7 +555,7 @@ export default function App() {
                   <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />
                   <span className="volume-value">{slot.volume ?? 70}%</span>
                   <button className="chat-toggle" onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>
-                  <button className="danger-quiet" onClick={() => removeSlot(slot.id)} aria-label="削除">×</button>
+                  <button className="danger-quiet" disabled={calibrating} onClick={() => removeSlot(slot.id)} aria-label="削除">×</button>
                 </div>
 
               </div>

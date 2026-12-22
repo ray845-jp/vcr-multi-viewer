@@ -92,3 +92,17 @@ footer{flex:0 0 auto;padding:7px 0 0;font-size:8px}
 .chat-replay-tools details{color:#aab4c2;font-size:11px;line-height:1.5}.chat-replay-tools summary{cursor:pointer;color:#c2a9ff}.chat-replay-tools code{display:block;overflow-wrap:anywhere;padding:6px;background:#10151d;margin:6px 0;user-select:all}
 .chat-message-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 8px}.chat-message{font-size:12px;line-height:1.5;padding:4px 0;overflow-wrap:anywhere;border-bottom:1px solid #ffffff0a}.chat-message time{font-size:10px;color:#8793a4;font-variant-numeric:tabular-nums}.chat-message strong{font-size:11px;color:#a8c7f8}.chat-donation{color:#f0d05b}.chat-message-list p{font-size:11px}
 .workspace-layout.chat-closed{grid-template-columns:minmax(0,1fr) auto}.workspace-layout.chat-closed .show-chat-button{writing-mode:vertical-rl;padding:8px 4px;font-size:11px}
+
+/* Readable chat without per-message timestamps; compact calibration controls. */
+.chat-message{font-size:15px;line-height:1.5;padding:5px 0;border-bottom:0}
+.chat-message strong{font-size:14px;font-weight:600;margin-right:4px}
+.chat-message-list{padding:5px 9px}
+.chat-replay-tools p{font-size:12px}
+.group-play,.calibration-active{border:1px solid #4a8465;background:#244936;color:#a7f7bd;border-radius:5px;padding:6px 10px;cursor:pointer;font-size:11px;white-space:nowrap}
+.calibration-active{background:#a37713;border-color:#f2ca64;color:white;font-weight:700}
+.sync-notice{display:flex;align-items:center;justify-content:space-between;padding:5px 9px;background:#252b38;color:#dce5ed;font-size:12px;flex:0 0 auto;gap:6px}
+.sync-notice.editing{background:#382e18;color:#ffdf91}
+.sync-notice button{background:none;border:0;color:inherit;cursor:pointer}
+.calibration-label{font-size:10px;background:#51472e;color:#f5d98e;padding:2px 5px;border-radius:3px;white-space:nowrap}
+.calibration-label.reference{background:#6047a4;color:white}
+button:disabled{opacity:.5;cursor:not-allowed}

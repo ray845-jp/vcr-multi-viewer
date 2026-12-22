@@ -144,3 +144,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 
 /* Inline chat emotes preserve normal message flow. */
 .chat-emote{height:1.45em;width:auto;max-width:3em;object-fit:contain;vertical-align:-.32em;margin:0 1px;display:inline-block}
+
+/* Independent per-video left/right audio controls. */
+.pan-controls{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto}
+.card-actions .pan-button{min-width:17px;padding:2px 4px;font-size:10px;color:#a8b2c2;line-height:1.2}
+.card-actions .pan-button.pan-selected{background:#275779;border-color:#7cc8f8;color:#d7f0ff;font-weight:800}

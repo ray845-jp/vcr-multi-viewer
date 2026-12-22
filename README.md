@@ -66,3 +66,6 @@ caches are reused; the updated helper can reparse original disk-cached YouTube
 JSON without downloading again. Old flattened Twitch caches cannot recover
 emote IDs; import the original TwitchDownloader JSON if needed. Unavailable
 images and unknown codes fall back to text.
+
+## Experimental per-video audio panning
+See [audio-extension/README.md](audio-extension/README.md) for Chrome/Edge setup and limitations.

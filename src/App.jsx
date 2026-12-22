@@ -32,6 +32,50 @@ function SoundIcon({ muted }) {
     {muted ? <path d="m16 9 5 6m0-6-5 6"/> : <path d="M15 9a4 4 0 0 1 0 6M18 5.5a9 9 0 0 1 0 13"/>}
   </svg>;
 }
+function PanControls({disabled,onNotice}) {
+  const ref=useRef(null);
+  const request=useRef(null);
+  const frameRef=useRef(null);
+  const [mode,setMode]=useState('both');
+  const [busy,setBusy]=useState(false);
+  const timer=useRef(null);
+  const getFrame=()=>ref.current?.closest('.video-card')?.querySelector('.player-host iframe');
+  useEffect(()=>{
+    const receive=e=>{
+      const req=request.current;
+      if(!req || e.source!==req.frame.contentWindow || e.origin!==req.origin ||
+        e.data?.type!=='vcr-audio-pan-result' || e.data?.token!==req.token)return;
+      clearTimeout(timer.current);setBusy(false);
+      if(e.data.ok){setMode(e.data.mode);if(e.data.mode!=='both')onNotice('音声振り分けを設定しました。聞こえない場合は両耳に戻すか動画を再読み込みしてください。');}
+      else {if(e.data.mode==='both')setMode('both');onNotice(e.data.reason||'音声振り分けに対応していないプレイヤーです。');}
+    };
+    const refresh=setInterval(()=>{
+      const frame=getFrame();
+      if(frame!==frameRef.current){frameRef.current=frame;request.current=null;clearTimeout(timer.current);setMode('both');setBusy(false);}
+    },500);
+    window.addEventListener('message',receive);
+    return ()=>{window.removeEventListener('message',receive);clearInterval(refresh);clearTimeout(timer.current);};
+  },[onNotice]);
+  const change=next=>{
+    const frame=getFrame();
+    let origin='';
+    try{origin=new URL(frame?.src).origin;}catch{}
+    if(!frame?.contentWindow || !['https://www.youtube.com','https://www.youtube-nocookie.com','https://player.twitch.tv'].includes(origin)){
+      onNotice('動画の読み込みが完了してから操作してください。');return;
+    }
+    if(frame!==frameRef.current){frameRef.current=frame;setMode('both');}
+    const target=mode===next?'both':next;
+    const token=crypto.randomUUID();
+    request.current={frame,origin,token};setBusy(true);
+    frame.contentWindow.postMessage({type:'vcr-audio-pan',mode:target,token},origin);
+    clearTimeout(timer.current);
+    timer.current=setTimeout(()=>{setBusy(false);onNotice('左右振り分け用のChrome拡張機能が必要です。GitHubの audio-extension フォルダを読み込んでページを更新してください。');},2800);
+  };
+  return <span className="pan-controls" ref={ref} aria-label="左右の音声振り分け">
+    <button className={'pan-button'+(mode==='left'?' pan-selected':'')} disabled={disabled||busy} aria-pressed={mode==='left'} title="左耳のみ（もう一度押すと両耳）" onClick={()=>change('left')}>L</button>
+    <button className={'pan-button'+(mode==='right'?' pan-selected':'')} disabled={disabled||busy} aria-pressed={mode==='right'} title="右耳のみ（もう一度押すと両耳）" onClick={()=>change('right')}>R</button>
+  </span>;
+}
 async function requestArchiveName(parsed, signal) {
   const endpoint='http://127.0.0.1:18765/metadata/'+parsed.platform+'/'+parsed.id;
   for(let i=0;i<60;i++) {
@@ -737,6 +781,7 @@ export default function App() {
                 <div className="card-actions">
                   {parseArchive(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title="公式サイトで現在位置から視聴（ログイン・会員限定動画にも）" aria-label="公式サイトで視聴">↗</a>}
                   <button className={'sound-icon '+(slot.muted?'':'sound-on')} title={slot.muted?'ミュート解除':'ミュート'} aria-label={slot.muted?'ミュート解除':'ミュート'} aria-pressed={!slot.muted} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}><SoundIcon muted={slot.muted}/></button>
+                  <PanControls disabled={!slot.url} onNotice={setNotice} />
                   <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />
                   <span className="volume-value">{slot.volume ?? 70}%</span>
                   <button className={'chat-toggle' + (chatVisible && effectiveChat === slot.id && slot.url ? ' chat-selected' : '')} aria-pressed={Boolean(chatVisible && effectiveChat === slot.id && slot.url)} disabled={!slot.url} onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>

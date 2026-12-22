@@ -35,3 +35,13 @@ the official video link rather than an embedded replay.
 The viewer also preserves registered URLs, offsets, mute/volume, last playback
 positions and chat panel selection in localStorage. Browser storage is specific
 to the site origin and browser profile.
+
+## Named archive collections
+Open 保存一覧 in the top bar, enter a name and save the current view. Collections
+store URLs, order, titles, offsets, playback positions, volume/mute and chat panel
+selection. Recall replaces the current view with a fresh set of player instances.
+Saved collections are explicit snapshots; use 上書き to save later changes.
+Collections are kept separately in localStorage in the same browser/profile.
+Chat caches remain keyed by the platform/video ID, not collection or player ID,
+so recalling or deleting a collection does not trigger a new download of cached chat.
+If the browser cache is missing, the existing local helper can reuse its disk cache.

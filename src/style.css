@@ -106,3 +106,17 @@ footer{flex:0 0 auto;padding:7px 0 0;font-size:8px}
 .calibration-label{font-size:10px;background:#51472e;color:#f5d98e;padding:2px 5px;border-radius:3px;white-space:nowrap}
 .calibration-label.reference{background:#6047a4;color:white}
 button:disabled{opacity:.5;cursor:not-allowed}
+
+/* Named archive collections */
+.presets-menu{width:min(510px,calc(100vw - 16px))}
+.preset-create{display:flex;gap:7px;margin-top:12px;align-items:center}
+.preset-create input{min-width:0;flex:1;background:#11161f;border:1px solid #495063;color:#fff;padding:8px;border-radius:5px;font-size:13px}
+.preset-create button{white-space:nowrap}
+.preset-list{display:flex;flex-direction:column;gap:6px}
+.preset-item{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:#242a35;border:1px solid #343e4c;padding:9px;border-radius:5px}
+.preset-summary{flex:1;min-width:100px;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.preset-summary strong{font-size:13px;color:#edf0f6}
+.preset-summary small{font-size:10px;color:#aab4c2}
+.preset-actions{display:flex;gap:4px;flex-wrap:wrap}
+.preset-actions .preset-delete{color:#e9a0a0}
+.presets-menu .preset-notice{background:#292f3b;padding:7px;color:#e3e7ef;border-radius:4px}

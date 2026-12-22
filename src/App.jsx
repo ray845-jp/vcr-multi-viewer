@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { createTransport, captureOffsets } from './transport.js';
+import { snapshotSession, readPresets, writePresets, restorePreset } from './presets.js';
 import { loadPlayerApi } from './playerApi.js';
 import { blankSlot, readSession, writeSession } from './session.js';
 import { parseChatReplay, messagesAt, loadChat, saveChat, deleteChat } from './chatReplay.js';
@@ -276,6 +277,15 @@ export default function App() {
   const [chatSlotId, setChatSlotId] = useState(initial.chatSlotId);
   const [chatVisible, setChatVisible] = useState(initial.chatVisible);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [presetStore] = useState(() => {
+    try { return {items:readPresets(localStorage), error:''}; }
+    catch { return {items:[],error:'保存一覧を読み込めません。ブラウザのストレージを確認してください。'}; }
+  });
+  const [presets, setPresets] = useState(presetStore.items);
+  const [presetName, setPresetName] = useState('');
+  const [presetNotice, setPresetNotice] = useState(presetStore.error);
+  const [confirmPreset, setConfirmPreset] = useState(null);
   const [audioActiveIds, setAudioActiveIds] = useState([]);
   const [positions, setPositions] = useState(initial.positions);
   const positionRef = useRef({ ...initial.positions });
@@ -522,13 +532,88 @@ export default function App() {
     try { if (p) seekAll(p.getTime()); } catch {}
     setNotice('同期設定を取り消しました。以前の時間差を維持します。');
   };
+  const commitPresets = next => {
+    if (presetStore.error) throw new Error(presetStore.error);
+    writePresets(localStorage, next);
+    setPresets(next);
+  };
+  const savePreset = () => {
+    if (calibrationRef.current) return;
+    const name = presetName.trim();
+    if (!name) { setPresetNotice('保存名を入力してください。'); return; }
+    if (presets.some(p => p.name === name)) { setPresetNotice('同じ名前が存在します。一覧の「上書き」を使用してください。'); return; }
+    try {
+      const session = snapshotSession(sessionRef.current, positionRef.current);
+      commitPresets([{id:crypto.randomUUID(),name,session,updatedAt:Date.now()}, ...presets]);
+      setPresetName(''); setConfirmPreset(null); setPresetNotice('「'+name+'」を保存しました。');
+    } catch(e) { setPresetNotice(e.message || '保存に失敗しました。'); }
+  };
+  const changePreset = (preset, action) => {
+    if (calibrationRef.current) return;
+    if (confirmPreset?.id !== preset.id || confirmPreset?.action !== action) { setConfirmPreset({id:preset.id,action}); return; }
+    try {
+      if (action === 'delete') {
+        commitPresets(presets.filter(p=>p.id!==preset.id));
+        setPresetNotice('「'+preset.name+'」を一覧から削除しました。コメントの保存データは維持しています。');
+      } else {
+        const session = snapshotSession(sessionRef.current, positionRef.current);
+        commitPresets(presets.map(p=>p.id===preset.id?{...p,session,updatedAt:Date.now()}:p));
+        setPresetNotice('「'+preset.name+'」を上書きしました。');
+      }
+      setConfirmPreset(null);
+    } catch(e) { setPresetNotice(e.message || '保存に失敗しました。'); }
+  };
+  const loadPreset = preset => {
+    if (calibrationRef.current) return;
+    try {
+      const restored = restorePreset(preset);
+      // Commit storage first. Never destroy the current view if storage rejects the restore.
+      writeSession(localStorage, restored);
+      transportRef.current.mode(true);
+      const previousPlayers = players.current;
+      players.current = {}; startupRef.current = {}; playerSamples.current = {};
+      Object.values(previousPlayers).forEach(p=>{try{p.pause();}catch{}});
+      syncBusy.current = 0;
+      positionRef.current = {...restored.positions};
+      sessionRef.current = {slots:restored.slots,masterId:restored.masterId,chatSlotId:restored.chatSlotId,chatVisible:restored.chatVisible};
+      setSlots(restored.slots); setMasterId(restored.masterId);
+      setChatSlotId(restored.chatSlotId); setChatVisible(restored.chatVisible);
+      setPositions({...restored.positions}); setTime(restored.positions[restored.masterId]||0);
+      setAudioActiveIds([]); setUrlInput('');
+      transportRef.current.mode(false);
+      setPresetsOpen(false); setMenuOpen(false); setConfirmPreset(null);
+      setNotice('「'+preset.name+'」を呼び出しました。');
+    } catch(e) { setPresetNotice(e.message || '呼び出しに失敗しました。'); }
+  };
   const layoutClass = slots.length <= 1 ? 'one' : slots.length === 2 ? 'two' : slots.length <= 4 ? 'four' : slots.length <= 6 ? 'six' : 'nine';
 
   return <main className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">V</div><div><h1>VCR MULTI VIEWER</h1><p>SYNCED ARCHIVE WORKSPACE</p></div></div>
-      <div className="top-meta">{calibrating ? <><button className="calibration-active" onClick={finishCalibration}>● 同期中・完了</button><button className="menu-button" onClick={cancelCalibration}>取消</button></> : <><button className="group-play" onClick={playAll} title="すべての動画を再生">▶ 全動画再生</button><button className="menu-button" onClick={pauseAll} title="すべての動画を一時停止">Ⅱ 停止</button></>}<span className="count-pill">{slots.length} / 9</span><button className="menu-button" onClick={() => setMenuOpen(v => !v)}>☰ メニュー</button></div>
+      <div className="top-meta">{calibrating ? <><button className="calibration-active" onClick={finishCalibration}>● 同期中・完了</button><button className="menu-button" onClick={cancelCalibration}>取消</button></> : <><button className="group-play" onClick={playAll} title="すべての動画を再生">▶ 全動画再生</button><button className="menu-button" onClick={pauseAll} title="すべての動画を一時停止">Ⅱ 停止</button></>}<span className="count-pill">{slots.length} / 9</span><button className="menu-button" disabled={calibrating} onClick={() => {setMenuOpen(false);setPresetsOpen(v=>!v);setConfirmPreset(null);}}>保存一覧</button><button className="menu-button" onClick={() => {setPresetsOpen(false);setMenuOpen(v => !v);}}>☰ メニュー</button></div>
     </header>
+    {presetsOpen && <div className="settings-menu presets-menu">
+      <div className="settings-head"><strong>アーカイブ保存一覧</strong><button onClick={()=>{setPresetsOpen(false);setConfirmPreset(null);}}>閉じる ×</button></div>
+      <form className="preset-create" onSubmit={e=>{e.preventDefault();savePreset();}}>
+        <input aria-label="保存名" maxLength={80} placeholder="例：VCR3日目" value={presetName} onChange={e=>setPresetName(e.target.value)} />
+        <button className="primary" type="submit" disabled={!!presetStore.error}>現在の一覧を保存</button>
+      </form>
+      <p>動画の順番・再生位置・同期設定・音量をまとめて保存します。呼び出すと現在の画面が切り替わります。変更を残すには保存または上書きしてください。</p>
+      {presetNotice && <p className="preset-notice" role="status">{presetNotice}</p>}
+      <div className="preset-list">
+        {presets.length===0 && <p>保存済みの一覧はありません。</p>}
+        {presets.map(p=><div className="preset-item" key={p.id}>
+          <div className="preset-summary"><strong>{p.name}</strong><small>{p.session.slots.length}画面　{p.updatedAt?new Date(p.updatedAt).toLocaleString('ja-JP'):''}</small></div>
+          <div className="preset-actions">
+            <button className="primary" onClick={()=>loadPreset(p)}>呼び出す</button>
+            <button onClick={()=>changePreset(p,'overwrite')}>{confirmPreset?.id===p.id && confirmPreset?.action==='overwrite'?'上書き確定':'上書き'}</button>
+            <button className="preset-delete" onClick={()=>changePreset(p,'delete')}>{confirmPreset?.id===p.id && confirmPreset?.action==='delete'?'削除確定':'削除'}</button>
+            {confirmPreset?.id===p.id && <button onClick={()=>setConfirmPreset(null)}>取消</button>}
+          </div>
+        </div>)}
+      </div>
+      <p>取得済みコメントは動画IDごとに共有されます。一覧の削除でコメントデータは削除されません。</p>
+    </div>}
     {menuOpen && <div className="settings-menu">
       <div className="settings-head"><strong>同期設定</strong><button onClick={() => setMenuOpen(false)}>閉じる ×</button></div>
       <p>基準動画を選択して同期設定を開始すると、各動画のシークバーを独立して調整できます。同じ場面に合わせたら画面上部の「同期中・完了」で全動画の時間差を一括保存します。</p>

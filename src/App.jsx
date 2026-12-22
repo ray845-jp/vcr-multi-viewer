@@ -335,6 +335,7 @@ export default function App() {
         </article>)}
       </div>
       {slots.length < 9 && <button className="add-tile" onClick={() => document.querySelector('.url-entry input')?.focus()}><span>＋</span> アーカイブを追加</button>}
+      </div>
     </section>
     <section className="sync-dock">
       <div className="sync-heading"><div><span className="eyebrow">SYNC TIMELINE</span><h2>同期コントロール</h2></div><div className="master-indicator">● ALL PLAYER SYNC</div></div>

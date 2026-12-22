@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const STORE_KEY = 'vcr-multi-viewer-v1';
-const blankSlot = () => ({ id: crypto.randomUUID(), url: '', title: '', offset: 0, muted: true });
+const blankSlot = () => ({ id: crypto.randomUUID(), url: '', title: '', offset: 0, muted: true, volume: 70 });
 
 function parseArchive(input) {
   try {
@@ -38,7 +38,7 @@ function loadScript(src, test) {
   });
 }
 
-function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
+function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError, audioActive, onShowChat }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const parsed = useMemo(() => parseArchive(slot.url), [slot.url]);
@@ -70,7 +70,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
                   setVolume: value => player.setVolume(value),
                 };
                 onReady(slot.id, playerRef.current);
-                playerRef.current.mute(slot.muted);
+                playerRef.current.mute(slot.muted); playerRef.current.setVolume(slot.volume ?? 70);
               },
               onError: e => onError(slot.id, 'YouTube再生エラー (' + e.data + ')'),
             },
@@ -120,7 +120,7 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError }) {
   </div>;
 }
 
-function formatTime(seconds) {
+function ChatReplay({ slot, currentTime }) {\n  const parsed = slot ? parseArchive(slot.url) : null;\n  if (!slot || !parsed) return <div className=\"chat-empty\">表示するアーカイブを選択してください。</div>;\n  if (parsed.platform === 'youtube') return <div className=\"chat-replay\"><iframe title=\"YouTubeチャットリプレイ\" src={'https://www.youtube.com/live_chat_replay?v=' + parsed.id + '&embed_domain=' + window.location.hostname} allow=\"autoplay; encrypted-media\" /><p>チャットリプレイが有効なライブアーカイブのみ表示できます。動画とコメントの位置がずれる場合があります。</p></div>;\n  return <div className=\"chat-empty\"><b>Twitchの過去チャット</b><p>このVODのチャットリプレイを取得できるか確認しています。</p><p>現時点でTwitchは第三者向けの履歴取得APIを公開していません。TwitchDownloaderなどは非公開APIを利用していますが、GitHub Pages上のブラウザから安定して呼び出せる保証はありません。</p><a href={'https://www.twitch.tv/videos/' + parsed.id} target=\"_blank\" rel=\"noreferrer\">Twitch公式ページでチャットを確認 ↗</a></div>;\n}\n\nfunction formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00:00';
   const n = Math.floor(seconds);
   return [Math.floor(n / 3600), Math.floor(n % 3600 / 60), n % 60].map(v => String(v).padStart(2, '0')).join(':');
@@ -145,7 +145,7 @@ export default function App() {
   const [urlInput, setUrlInput] = useState('');
   const [time, setTime] = useState(0);
   const [status, setStatus] = useState('URLを追加してアーカイブ視聴を開始できます');
-  const [playersReady, setPlayersReady] = useState({});
+  const [playersReady, setPlayersReady] = useState({});\n  const [chatSlotId, setChatSlotId] = useState(null);\n  const [chatVisible, setChatVisible] = useState(true);\n  const [audioActiveIds, setAudioActiveIds] = useState([]);
   const players = useRef({});
   const syncBusy = useRef(false);
   const effectiveMaster = masterId && slots.some(s => s.id === masterId) ? masterId : slots[0]?.id;
@@ -310,7 +310,7 @@ export default function App() {
       <div className="toolbar-hint">YouTube VOD・Twitch VOD に対応</div>
     </section>
     <section className="workspace">
-      <div className={'video-grid ' + layoutClass}>
+      <div className="workspace-layout">\n      <div className={'video-grid ' + layoutClass}>
         {slots.map((slot, index) => <article className={'video-card ' + (slot.id === effectiveMaster ? 'is-master' : '')} key={slot.id}>
           <ArchivePlayer slot={slot} index={index} isMaster={slot.id === effectiveMaster} onReady={registerPlayer} onTime={reportTime} onError={reportError} />
           <div className="card-controls">

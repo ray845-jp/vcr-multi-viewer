@@ -1,3 +1,5 @@
+import { youtubeParts } from './chatEmoji.js';
+
 // yt-dlp's .live_chat.json is newline-delimited JSON (one replay action per line).
 const getText = value => typeof value === 'string' ? value : value?.simpleText ??
   value?.runs?.map(run => run.text ?? run.emoji?.shortcuts?.[0] ?? run.emoji?.emojiId ?? '').join('') ?? '';
@@ -24,7 +26,9 @@ export function parseChatReplay(text) {
       const donation = getText(data.purchaseAmountText);
       if (!author || (!body && !donation)) continue;
       if (data.id) seen.add(data.id);
-      messages.push({ time, author, body, donation });
+      const value = data.message || data.headerSubtext;
+      const parts = youtubeParts(value);
+      messages.push({ time, author, body, donation, ...(value?.runs?.some(r=>r.emoji) && parts.length ? {parts} : {}) });
     }
   }
   const source = text.replace(/^\uFEFF/, '').trim();
@@ -36,7 +40,9 @@ export function parseChatReplay(text) {
     }
   }
   if (!messages.length) throw new Error('チャットメッセージが見つかりません。yt-dlpの .live_chat.json を指定してください。');
-  return messages.sort((a, b) => a.time - b.time);
+  messages.sort((a, b) => a.time - b.time);
+  messages[0].emojiVersion=1;
+  return messages;
 }
 export function messagesAt(messages, time, limit = 120) {
   let low = 0, high = messages.length;

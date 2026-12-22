@@ -33,12 +33,9 @@ def run(platform, vid, key):
             files = list(Path(tmp).glob("*.json"))
             if not files: raise RuntimeError("チャットデータがありません")
             raw = files[0].read_text(encoding="utf-8-sig")
-            if platform == "twitch":
-                rows = []
-                for c in json.loads(raw).get("comments", []):
-                    rows.append({"time":float(c["content_offset_seconds"]), "author":c.get("commenter",{}).get("display_name",""), "body":c.get("message",{}).get("body",""),"donation":""})
-                if not rows: raise RuntimeError("チャットがありません")
-                raw = json.dumps(sorted(rows,key=lambda x:x["time"]),ensure_ascii=False)
+            if platform == "twitch" and not json.loads(raw).get("comments"):
+                raise RuntimeError("チャットがありません")
+            # Preserve original fragments and emote IDs, not just flattened text.
             dest = CACHE / (key+".json")
             temp = dest.with_suffix(".tmp")
             temp.write_text(raw,encoding="utf-8")
@@ -104,6 +101,13 @@ class Handler(BaseHTTPRequestHandler):
                     metadata_pool.submit(fetch_metadata,platform,vid,key)
                 result=metadata_jobs[key].copy()
             return self.reply(result)
+        cached = re.fullmatch(r"/cached-chat/(youtube|twitch)/([A-Za-z0-9_-]+)",path)
+        if cached:
+            platform,vid=cached.groups()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}" if platform=="youtube" else r"[0-9]{1,20}",vid): return self.reply({},400)
+            dest=CACHE/(platform+"-"+vid+".json")
+            if not dest.exists(): return self.reply({"status":"missing"},404)
+            return self.reply({"status":"ready","raw":dest.read_text(encoding="utf-8")})
         m=re.fullmatch(r"/chat/(youtube|twitch)/([A-Za-z0-9_-]+)",path)
         if not m: return self.reply({},404)
         platform,vid=m.groups()

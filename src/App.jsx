@@ -5,6 +5,8 @@ import { snapshotSession, readPresets, writePresets, restorePreset } from './pre
 import { moveEarlier, isDefaultTitle, displayName } from './archiveControls.js';
 import { loadPlayerApi } from './playerApi.js';
 import { blankSlot, readSession, writeSession } from './session.js';
+import emojiData from 'emoji-datasource/emoji.json';
+import { safeEmoteURL, parseTwitchReplay, createShortcodeMap, replaceShortcodes, chatAuthor } from './chatEmoji.js';
 import { parseChatReplay, messagesAt, loadChat, saveChat, deleteChat } from './chatReplay.js';
 
 function parseArchive(input) {
@@ -212,6 +214,22 @@ function sourceURL(parsed, seconds) {
     : 'https://www.twitch.tv/videos/' + encodeURIComponent(parsed.id) + '?t=' + toTwitchTime(t);
 }
 
+const emojiShortcodes=createShortcodeMap(emojiData);
+function InlineEmote({part}) {
+  const [failed,setFailed]=useState(false);
+  const src=safeEmoteURL(part.src||'');
+  return src && !failed ? <img className="chat-emote" src={src} alt={part.text} title={part.text} referrerPolicy="no-referrer" onError={()=>setFailed(true)} /> : <>{replaceShortcodes(part.text,emojiShortcodes)}</>;
+}
+function ChatBody({message}) {
+  if(!message.parts?.length)return <>{replaceShortcodes(message.body,emojiShortcodes)}</>;
+  return <>{message.parts.map((part,i)=>part.src?<InlineEmote key={i+'-'+part.src} part={part}/>:<React.Fragment key={i}>{replaceShortcodes(part.text,emojiShortcodes)}</React.Fragment>)}</>;
+}
+async function readCachedChat(parsed,signal) {
+  const response=await fetch('http://127.0.0.1:18765/cached-chat/'+parsed.platform+'/'+parsed.id,{signal,cache:'no-store'});
+  if(!response.ok)return null;
+  const result=await response.json();
+  return result.status==='ready'?(parsed.platform==='youtube'?parseChatReplay(result.raw):parseTwitchReplay(result.raw)):null;
+}
 async function autoChat(parsed, signal) {
   const url = 'http://127.0.0.1:18765/chat/' + parsed.platform + '/' + parsed.id;
   for (;;) {
@@ -219,7 +237,7 @@ async function autoChat(parsed, signal) {
     if (!response.ok) throw new Error('補助ツール接続エラー');
     const result = await response.json();
     if (result.status === 'error') throw new Error(result.error);
-    if (result.status === 'ready') return parsed.platform === 'youtube' ? parseChatReplay(result.raw) : JSON.parse(result.raw);
+    if (result.status === 'ready') return parsed.platform === 'youtube' ? parseChatReplay(result.raw) : parseTwitchReplay(result.raw);
     await new Promise(resolve => setTimeout(resolve, 2000));
     if (signal.aborted) throw new Error('cancelled');
   }
@@ -241,10 +259,22 @@ function YouTubeChat({ parsed, currentTime }) {
       try {
         const saved = await loadChat(cacheKey).catch(() => null);
         if (controller.signal.aborted) return;
-        const data = saved || await autoChat(parsed, controller.signal);
-        if (controller.signal.aborted) return;
-        setMessages(data);
-        if (!saved) await saveChat(cacheKey, data).catch(() => {});
+        if(saved){
+          setMessages(saved);
+          if(!saved[0]?.emojiVersion){
+            // Inspect existing disk cache only; never start a new download during migration.
+            const upgraded=await readCachedChat(parsed,controller.signal).catch(()=>null);
+            if(!controller.signal.aborted && upgraded?.[0]?.emojiVersion){
+              setMessages(upgraded);
+              await saveChat(cacheKey,upgraded).catch(()=>{});
+            }
+          }
+        }else{
+          const data=await autoChat(parsed,controller.signal);
+          if(controller.signal.aborted)return;
+          setMessages(data);
+          await saveChat(cacheKey,data).catch(()=>{});
+        }
       } catch (e) {
         if (!controller.signal.aborted) setError('自動取得できませんでした。補助ツールの起動・ブラウザのローカルネットワーク許可を確認してください。 ' + e.message);
       } finally { if (!controller.signal.aborted) setLoading(false); }
@@ -259,7 +289,7 @@ function YouTubeChat({ parsed, currentTime }) {
     setLoading(true); setError('');
     try {
       const raw = await file.text();
-      const data = parsed.platform === 'youtube' ? parseChatReplay(raw) : JSON.parse(raw).comments.map(c => ({time:Number(c.content_offset_seconds),author:c.commenter?.display_name || '',body:c.message?.body || ''})).sort((a,b)=>a.time-b.time);
+      const data = parsed.platform === 'youtube' ? parseChatReplay(raw) : parseTwitchReplay(raw);
       setMessages(data);
       try { await saveChat(cacheKey, data); }
       catch { setError('表示は可能ですが、ブラウザへの保存に失敗しました。更新後は再取り込みしてください。'); }
@@ -285,7 +315,7 @@ function YouTubeChat({ parsed, currentTime }) {
     </div>
     {messages && <div className="chat-message-list" ref={listRef} aria-label="再生位置のチャット">
       {visible.length === 0 ? <p>この再生位置までにチャットはありません。</p> : visible.map((m, i) => <div className="chat-message" key={m.time + '-' + m.author + '-' + i}>
-        <strong>{m.author}</strong> {m.donation && <span className="chat-donation">{m.donation} </span>}{m.body}
+        <strong>{chatAuthor(m.author,parsed.platform)}</strong> {m.donation && <span className="chat-donation">{m.donation} </span>}<ChatBody message={m}/>
       </div>)}
     </div>}
   </div>;

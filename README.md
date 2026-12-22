@@ -57,3 +57,12 @@ Members-only videos remain subject to YouTube/Twitch login and embed permissions
 Sign in on the official site and allow third-party cookies for the viewer if
 needed; use the official-site link when embedding is unavailable. No credentials
 or cookies are collected by the viewer or helper.
+
+## Chat emoji
+Standard :shortcode: emojis are converted to Unicode. YouTube custom emote
+images and Twitch native emote fragments are retained and displayed when available.
+YouTube author handles omit the leading @ in the display only. Existing browser
+caches are reused; the updated helper can reparse original disk-cached YouTube
+JSON without downloading again. Old flattened Twitch caches cannot recover
+emote IDs; import the original TwitchDownloader JSON if needed. Unavailable
+images and unknown codes fall back to text.

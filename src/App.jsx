@@ -153,7 +153,21 @@ function sourceURL(parsed, seconds) {
     : 'https://www.twitch.tv/videos/' + encodeURIComponent(parsed.id) + '?t=' + toTwitchTime(t);
 }
 
+async function autoChat(parsed, signal) {
+  const url = 'http://127.0.0.1:18765/chat/' + parsed.platform + '/' + parsed.id;
+  for (;;) {
+    const response = await fetch(url, {signal, cache:'no-store'});
+    if (!response.ok) throw new Error('補助ツール接続エラー');
+    const result = await response.json();
+    if (result.status === 'error') throw new Error(result.error);
+    if (result.status === 'ready') return parsed.platform === 'youtube' ? parseChatReplay(result.raw) : JSON.parse(result.raw);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    if (signal.aborted) throw new Error('cancelled');
+  }
+}
 function YouTubeChat({ parsed, currentTime }) {
+  const cacheKey = parsed.platform === 'youtube' ? parsed.id : 'twitch-' + parsed.id;
+  const [attempt, setAttempt] = useState(0);
   const [messages, setMessages] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -162,12 +176,22 @@ function YouTubeChat({ parsed, currentTime }) {
   const fileRef = useRef(null);
   const command = 'yt-dlp.exe --skip-download --write-subs --sub-langs live_chat -o "' + parsed.id + '.%(ext)s" "https://www.youtube.com/watch?v=' + parsed.id + '"';
   useEffect(() => {
-    let cancelled = false;
-    loadChat(parsed.id).then(data => { if (!cancelled) setMessages(data || null); })
-      .catch(() => { if (!cancelled) setError('保存済みチャットを読み込めませんでした。'); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [parsed.id]);
+    const controller = new AbortController();
+    setLoading(true); setError('');
+    (async () => {
+      try {
+        const saved = await loadChat(cacheKey).catch(() => null);
+        if (controller.signal.aborted) return;
+        const data = saved || await autoChat(parsed, controller.signal);
+        if (controller.signal.aborted) return;
+        setMessages(data);
+        if (!saved) await saveChat(cacheKey, data).catch(() => {});
+      } catch (e) {
+        if (!controller.signal.aborted) setError('自動取得できませんでした。補助ツールの起動・ブラウザのローカルネットワーク許可を確認してください。 ' + e.message);
+      } finally { if (!controller.signal.aborted) setLoading(false); }
+    })();
+    return () => controller.abort();
+  }, [cacheKey, attempt]);
   const visible = useMemo(() => messagesAt(messages || [], currentTime), [messages, currentTime]);
   const last = visible.at(-1);
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [last, messages]);
@@ -175,31 +199,29 @@ function YouTubeChat({ parsed, currentTime }) {
     if (!file) return;
     setLoading(true); setError('');
     try {
-      const data = parseChatReplay(await file.text());
+      const raw = await file.text();
+      const data = parsed.platform === 'youtube' ? parseChatReplay(raw) : JSON.parse(raw).comments.map(c => ({time:Number(c.content_offset_seconds),author:c.commenter?.display_name || '',body:c.message?.body || ''})).sort((a,b)=>a.time-b.time);
       setMessages(data);
-      try { await saveChat(parsed.id, data); }
+      try { await saveChat(cacheKey, data); }
       catch { setError('表示は可能ですが、ブラウザへの保存に失敗しました。更新後は再取り込みしてください。'); }
     } catch (e) { setError(e.message || 'ファイルを読み込めませんでした。'); }
     finally { setLoading(false); if (fileRef.current) fileRef.current.value = ''; }
   }
   return <div className="chat-replay replay-local">
     <div className="chat-replay-tools">
-      <a href={sourceURL(parsed, currentTime)} target="_blank" rel="noreferrer">YouTubeで現在位置のチャットを開く ↗</a>
+      <a href={sourceURL(parsed, currentTime)} target="_blank" rel="noreferrer">元サイトで現在位置のチャットを開く ↗</a>
       <input ref={fileRef} type="file" accept=".json,.jsonl" hidden onChange={e => importFile(e.target.files?.[0])} />
-      <div className="chat-file-actions">
+      <div className="chat-file-actions"><button disabled={loading} onClick={() => setAttempt(n=>n+1)}>自動取得を再試行</button>
         <button disabled={loading} onClick={() => fileRef.current?.click()}>{messages ? '再取り込み' : 'チャットJSONを取り込む'}</button>
         {messages && <button disabled={loading} onClick={async () => {
-          try { await deleteChat(parsed.id); setMessages(null); setError(''); }
+          try { await deleteChat(cacheKey); setMessages(null); setError(''); }
           catch { setError('保存済みチャットを削除できませんでした。'); }
         }}>削除</button>}
       </div>
       {error && <p role="alert">{error}</p>}
-      {loading && <p>読み込み中…</p>}
+      {loading && <p>コメント取得中…（長時間の配信は時間がかかります）</p>}
       {messages ? <p>{messages.length.toLocaleString()} 件　｜　{formatTime(currentTime)}</p> : !loading && <>
-        <p>過去のチャットはYouTubeの外部埋め込みに対応していません。yt-dlpでチャットのみ取得し、読み込むと再生位置に合わせて表示されます。</p>
-        <details><summary>チャットの取得方法（Windows）</summary><p>yt-dlp.exeのあるフォルダで次のコマンドを実行し、生成された .live_chat.json を選択してください。</p>
-          <code>{command}</code><button onClick={async () => { try { await navigator.clipboard.writeText(command); setCopied(true); } catch { setCopied(false); } }}>{copied ? 'コピー済み' : 'コマンドをコピー'}</button>
-        </details>
+        <p>補助ツールを起動すると自動取得します。手動JSON取り込みも利用できます。</p>
       </>}
     </div>
     {messages && <div className="chat-message-list" ref={listRef} aria-label="再生位置のチャット">
@@ -212,8 +234,7 @@ function YouTubeChat({ parsed, currentTime }) {
 function ChatReplay({ slot, currentTime }) {
   const parsed = slot ? parseArchive(slot.url) : null;
   if (!parsed) return <div className="chat-empty">表示するアーカイブを選択してください。</div>;
-  if (parsed.platform === 'youtube') return <YouTubeChat key={parsed.id} parsed={parsed} currentTime={currentTime} />;
-  return <div className="chat-empty"><b>Twitchの過去チャット</b><p>Twitchのチャットリプレイは外部埋め込みに対応していません。</p><a href={sourceURL(parsed, currentTime)} target="_blank" rel="noreferrer">Twitch公式ページで現在位置のチャットを確認 ↗</a></div>;
+  return <YouTubeChat key={parsed.platform+'-'+parsed.id} parsed={parsed} currentTime={currentTime} />;
 }
 
 function formatTime(seconds) {

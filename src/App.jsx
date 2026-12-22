@@ -38,7 +38,7 @@ function loadScript(src, test) {
   });
 }
 
-function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError, audioActive, onShowChat }) {
+function ArchivePlayer({ slot, index, onReady, onTime, onError, audioActive, onShowChat }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const parsed = useMemo(() => parseArchive(slot.url), [slot.url]);
@@ -111,7 +111,8 @@ function ArchivePlayer({ slot, index, isMaster, onReady, onTime, onError, audioA
 
   useEffect(() => {
     playerRef.current?.mute(slot.muted);
-  }, [slot.muted]);
+    playerRef.current?.setVolume?.(slot.volume ?? 70);
+  }, [slot.muted, slot.volume]);
 
   return <div className="video-frame">
     <div className="player-host" ref={hostRef} />
@@ -246,6 +247,7 @@ export default function App() {
         setTimeout(() => { syncBusy.current = false; }, 850);
       }
 
+      setAudioActiveIds(active.filter(item => item.state === 1 && !slots.find(s => s.id === item.id)?.muted).map(item => item.id));
       const master = active.find(item => item.id === effectiveMaster);
       if (master && !source) {
         const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
@@ -323,11 +325,14 @@ export default function App() {
       <div className="workspace-layout">
       <div className={'video-grid ' + layoutClass}>
         {slots.map((slot, index) => <article className={'video-card ' + (slot.id === effectiveMaster ? 'is-master' : '') + (audioActiveIds.includes(slot.id) ? ' audio-active' : '')} key={slot.id}>
-          <ArchivePlayer slot={slot} index={index} isMaster={slot.id === effectiveMaster} onReady={registerPlayer} onTime={reportTime} onError={reportError} />
+          <ArchivePlayer slot={slot} index={index} onReady={registerPlayer} onTime={reportTime} onError={reportError} />
           <div className="card-controls">
             <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />
             <div className="card-actions">
-              <button onClick={() => updateSlot(slot.id, { muted: !slot.muted })}>{slot.muted ? 'ミュート' : '音声ON'}</button>
+              <button className={slot.muted ? '' : 'sound-on'} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}>{slot.muted ? 'ミュート' : '音声ON'}</button>
+              <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />
+              <span className="volume-value">{slot.volume ?? 70}%</span>
+              <button className="chat-toggle" onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>
               <button className="danger-quiet" onClick={() => removeSlot(slot.id)} aria-label="削除">×</button>
             </div>
             {slot.id !== effectiveMaster && <div className="offset-row"><span>OFFSET {slot.offset >= 0 ? '+' : '−'}{formatTime(Math.abs(slot.offset))}</span><button onClick={() => adjustOffset(slot.id, -10)}>−10秒</button><button onClick={() => adjustOffset(slot.id, 10)}>＋10秒</button><button onClick={() => alignSlot(slot.id)}>現在位置で同期</button></div>}
@@ -336,6 +341,14 @@ export default function App() {
       </div>
       {slots.length < 9 && <button className="add-tile" onClick={() => document.querySelector('.url-entry input')?.focus()}><span>＋</span> アーカイブを追加</button>}
       </div>
+      {chatVisible && <aside className="chat-panel">
+        <div className="chat-panel-head"><div><span className="eyebrow">CHAT REPLAY</span><h2>コメント欄</h2></div><button onClick={() => setChatVisible(false)}>閉じる</button></div>
+        <select aria-label="コメントを表示するアーカイブ" value={chatSlotId || slots[0]?.id || ''} onChange={e => setChatSlotId(e.target.value)}>
+          {slots.map((slot, i) => <option key={slot.id} value={slot.id}>{i + 1}. {slot.title || 'アーカイブ ' + (i + 1)}</option>)}
+        </select>
+        <ChatReplay slot={slots.find(s => s.id === (chatSlotId || slots[0]?.id))} currentTime={time} />
+      </aside>}
+      {!chatVisible && <button className="show-chat-button" onClick={() => setChatVisible(true)}>コメント欄を表示</button>}
     </section>
     <section className="sync-dock">
       <div className="sync-heading"><div><span className="eyebrow">SYNC TIMELINE</span><h2>同期コントロール</h2></div><div className="master-indicator">● ALL PLAYER SYNC</div></div>

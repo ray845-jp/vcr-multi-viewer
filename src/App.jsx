@@ -709,7 +709,7 @@ export default function App() {
                   <button className={'sound-icon '+(slot.muted?'':'sound-on')} title={slot.muted?'ミュート解除':'ミュート'} aria-label={slot.muted?'ミュート解除':'ミュート'} aria-pressed={!slot.muted} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}><SoundIcon muted={slot.muted}/></button>
                   <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />
                   <span className="volume-value">{slot.volume ?? 70}%</span>
-                  <button className="chat-toggle" onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>
+                  <button className={'chat-toggle' + (chatVisible && effectiveChat === slot.id && slot.url ? ' chat-selected' : '')} aria-pressed={Boolean(chatVisible && effectiveChat === slot.id && slot.url)} disabled={!slot.url} onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>
 
                 </div>
 
@@ -720,10 +720,13 @@ export default function App() {
         </div>
         {chatVisible ? <aside className="chat-panel">
           <div className="chat-panel-head"><div><span className="eyebrow">CHAT REPLAY</span><h2>コメント欄</h2></div><button onClick={() => setChatVisible(false)}>閉じる</button></div>
-          <select aria-label="コメントを表示するアーカイブ" value={effectiveChat || ''} onChange={e => setChatSlotId(e.target.value)}>
-            {slots.map((slot, i) => <option key={slot.id} value={slot.id}>{i + 1}. {slot.title || 'アーカイブ ' + (i + 1)}</option>)}
-          </select>
           <ChatReplay slot={slots.find(s => s.id === effectiveChat)} currentTime={positions[effectiveChat] || 0} />
+          <div className="chat-panel-footer">
+            <select aria-label="コメントを表示するアーカイブ" value={effectiveChat || ''} onChange={e => setChatSlotId(e.target.value)} disabled={!slots.some(s=>s.url)}>
+              {slots.length===0 && <option value="">アーカイブなし</option>}
+              {slots.map((slot, i) => <option key={slot.id} value={slot.id}>{i + 1}. {slot.title || 'アーカイブ ' + (i + 1)}</option>)}
+            </select>
+          </div>
         </aside> : <button className="show-chat-button" onClick={() => setChatVisible(true)}>コメント欄を表示</button>}
       </div>
     </section>

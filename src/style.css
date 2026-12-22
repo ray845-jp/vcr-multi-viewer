@@ -14,7 +14,9 @@ html,body,#root{height:100%;overflow:hidden}
 .title-input{padding:2px 2px 4px;font-size:10px}
 .card-actions{align-items:center;gap:5px;margin-top:5px}
 .card-actions button{padding:4px 7px;min-width:28px}
-.card-actions .chat-toggle{background:#e6bd35;color:#201b08;border-color:#f0d05b;font-weight:800}
+.card-actions .chat-toggle{background:#252a35;color:#a8b2c2;border-color:#414654;font-weight:600}
+.card-actions .chat-toggle:hover{background:#30394a;border-color:#626e82;color:#e7ebf2}
+.card-actions .chat-toggle.chat-selected,.card-actions .chat-toggle.chat-selected:hover{background:#e6bd35;color:#201b08;border-color:#f0d05b;font-weight:800}
 .card-actions .sound-on{border-color:#70e6a5;color:#80edb0}
 .volume-slider{width:clamp(55px,7vw,105px);height:14px;accent-color:#7ee6a7;cursor:pointer}
 .volume-value{font-size:9px;color:#aeb9c8;min-width:27px}
@@ -130,3 +132,12 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .account-links{display:flex;gap:16px;flex-wrap:wrap}
 .account-links a{color:#c2a9ff}
 .player-error small{max-width:420px;line-height:1.5;color:#aab4c2}
+
+/* Keep the archive selector beneath the latest messages and outside the scroll area. */
+.chat-panel-head{flex:0 0 auto}
+.chat-panel>.chat-replay,.chat-panel>.chat-empty{flex:1 1 0;min-height:0}
+.chat-panel>.chat-empty{overflow:auto}
+.chat-panel-footer{flex:0 0 auto;min-width:0;display:flex;padding:7px 8px;border-top:1px solid #343e4c;background:#171d26}
+.chat-panel .chat-panel-footer select{width:100%;min-width:0;margin:0;padding:8px 7px;font-size:15px;line-height:1.4}
+.chat-message{font-size:17px;line-height:1.5;padding:5px 0}
+.chat-message strong{font-size:16px}

@@ -45,3 +45,15 @@ Collections are kept separately in localStorage in the same browser/profile.
 Chat caches remain keyed by the platform/video ID, not collection or player ID,
 so recalling or deleting a collection does not trigger a new download of cached chat.
 If the browser cache is missing, the existing local helper can reuse its disk cache.
+
+## Archive controls and membership
+Creator names are filled from available YouTube player metadata or the local
+helper's metadata endpoint (yt-dlp, no video download). Existing manual names
+are preserved. Update and restart the helper to enable metadata lookup. Names
+can always be edited in the video header. Use ← to move a video one position
+earlier without changing its sync offset or cache key. The 動画管理 menu
+requires confirmation before removing a video. Saved collections are unchanged.
+Members-only videos remain subject to YouTube/Twitch login and embed permissions.
+Sign in on the official site and allow third-party cookies for the viewer if
+needed; use the official-site link when embedding is unavailable. No credentials
+or cookies are collected by the viewer or helper.

@@ -120,3 +120,13 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .preset-actions{display:flex;gap:4px;flex-wrap:wrap}
 .preset-actions .preset-delete{color:#e9a0a0}
 .presets-menu .preset-notice{background:#292f3b;padding:7px;color:#e3e7ef;border-radius:4px}
+
+/* Compact sound icons and safe archive management. */
+.card-actions .sound-icon{display:inline-flex;align-items:center;justify-content:center;min-width:28px;padding:3px 5px;color:#a8b2c2}
+.card-actions .sound-icon.sound-on{color:#80edb0;background:#244936}
+.card-controls .move-earlier{display:inline-flex;align-items:center;justify-content:center;border:1px solid #414654;border-radius:3px;color:#cbd5e1;background:#252a35;min-width:23px;padding:1px 4px;cursor:pointer;font-size:13px}
+.manage-menu{width:min(480px,calc(100vw - 16px))}
+.manage-menu .remove-confirm{background:#6d2d35;border-color:#bd626c;color:#fff}
+.account-links{display:flex;gap:16px;flex-wrap:wrap}
+.account-links a{color:#c2a9ff}
+.player-error small{max-width:420px;line-height:1.5;color:#aab4c2}

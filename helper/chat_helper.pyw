@@ -11,6 +11,8 @@ ORIGIN = "https://ray845-jp.github.io"
 jobs = {}
 lock = threading.Lock()
 pool = ThreadPoolExecutor(max_workers=2)
+metadata_pool = ThreadPoolExecutor(max_workers=2)
+metadata_jobs = {}
 
 def executable(name):
     for p in (ROOT / name, ROOT.parent / name):
@@ -45,6 +47,28 @@ def run(platform, vid, key):
     except Exception as e:
         with lock: jobs[key] = {"status":"error","error":str(e)}
 
+def fetch_metadata(platform, vid, key):
+    try:
+        url = ("https://www.youtube.com/watch?v=" if platform == "youtube" else "https://www.twitch.tv/videos/") + vid
+        cmd = [executable("yt-dlp.exe"), "--ignore-config", "--no-playlist", "--skip-download", "--ignore-no-formats-error", "--encoding", "utf-8", "--print", "%(uploader,channel)j", url]
+        p = subprocess.run(cmd, capture_output=True, timeout=75, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        name = ""
+        for line in p.stdout.decode("utf-8", errors="replace").splitlines():
+            try:
+                value = json.loads(line)
+                if isinstance(value, str) and value.strip() and value not in ("NA", "None"):
+                    name = value.strip()[:160]
+                    break
+            except ValueError:
+                pass
+        if not name:
+            raise RuntimeError("配信者名を取得できません")
+        with lock:
+            metadata_jobs[key] = {"status":"ready","name":name}
+    except Exception:
+        with lock:
+            metadata_jobs[key] = {"status":"error"}
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def reply(self, data, code=200):
@@ -69,6 +93,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed(): return self.reply({},403)
         path=urlsplit(self.path).path
         if path=="/health": return self.reply({"status":"ok"})
+        meta = re.fullmatch(r"/metadata/(youtube|twitch)/([A-Za-z0-9_-]+)", path)
+        if meta:
+            platform,vid = meta.groups()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}" if platform=="youtube" else r"[0-9]{1,20}",vid): return self.reply({},400)
+            key=platform+"-"+vid
+            with lock:
+                if key not in metadata_jobs:
+                    metadata_jobs[key]={"status":"loading"}
+                    metadata_pool.submit(fetch_metadata,platform,vid,key)
+                result=metadata_jobs[key].copy()
+            return self.reply(result)
         m=re.fullmatch(r"/chat/(youtube|twitch)/([A-Za-z0-9_-]+)",path)
         if not m: return self.reply({},404)
         platform,vid=m.groups()
@@ -102,3 +137,4 @@ if __name__=="__main__":
         root.mainloop()
         server.shutdown()
         pool.shutdown(wait=False,cancel_futures=True)
+        metadata_pool.shutdown(wait=False,cancel_futures=True)

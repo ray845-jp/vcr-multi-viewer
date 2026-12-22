@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { createTransport, captureOffsets } from './transport.js';
 import { snapshotSession, readPresets, writePresets, restorePreset } from './presets.js';
+import { moveEarlier, isDefaultTitle, displayName } from './archiveControls.js';
 import { loadPlayerApi } from './playerApi.js';
 import { blankSlot, readSession, writeSession } from './session.js';
 import { parseChatReplay, messagesAt, loadChat, saveChat, deleteChat } from './chatReplay.js';
@@ -23,7 +24,26 @@ function parseArchive(input) {
   return null;
 }
 
-function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTransport, onBlocked }) {
+function SoundIcon({ muted }) {
+  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M11 5 6 9H3v6h3l5 4z"/>
+    {muted ? <path d="m16 9 5 6m0-6-5 6"/> : <path d="M15 9a4 4 0 0 1 0 6M18 5.5a9 9 0 0 1 0 13"/>}
+  </svg>;
+}
+async function requestArchiveName(parsed, signal) {
+  const endpoint='http://127.0.0.1:18765/metadata/'+parsed.platform+'/'+parsed.id;
+  for(let i=0;i<60;i++) {
+    if(signal.aborted)return '';
+    const response=await fetch(endpoint,{signal,cache:'no-store'});
+    if(!response.ok)return '';
+    const result=await response.json();
+    if(result.status==='ready')return displayName(result.name);
+    if(result.status!=='loading')return '';
+    await new Promise(resolve=>setTimeout(resolve,2000));
+  }
+  return '';
+}
+function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTransport, onBlocked, onName }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const slotRef = useRef(slot);
@@ -33,11 +53,20 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTranspo
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const parsed = useMemo(() => parseArchive(slot.url), [slot.url]);
+  const needsName=isDefaultTitle(slot);
+  useEffect(()=>{
+    if(!parsed || !needsName)return;
+    const controller=new AbortController();
+    requestArchiveName(parsed,controller.signal).then(name=>{
+      if(name && !controller.signal.aborted)onName(slot.id,slot.url,name);
+    }).catch(()=>{});
+    return ()=>controller.abort();
+  },[parsed,needsName,slot.id,slot.url,onName]);
 
   useEffect(() => {
     if (!parsed || !hostRef.current) return;
     const host = hostRef.current;
-    let cancelled = false, rawPlayer, readyTimer;
+    let cancelled = false, rawPlayer, readyTimer, nameTimer;
     let registered = false;
     setLoading(true);
     setError('');
@@ -84,6 +113,16 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTranspo
               onReady: e => {
                 if (cancelled) return;
                 const p = e.target;
+                let attempts=0;
+                const readName=()=>{
+                  if(cancelled || !isDefaultTitle(slotRef.current) || attempts++>=30){clearInterval(nameTimer);return;}
+                  try {
+                    const name=displayName(p.getVideoData?.()?.author);
+                    if(name){onName(slot.id,slot.url,name);clearInterval(nameTimer);}
+                  } catch {}
+                };
+                nameTimer=setInterval(readName,1000);
+                readName();
                 ready({
                   getTime: () => p.getCurrentTime(), seek: s => p.seekTo(Math.max(0, s), true),
                   play: () => p.playVideo(), pause: () => p.pauseVideo(),
@@ -98,7 +137,10 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTranspo
                 if (e.data === 2) onTransport(slot.id, 'pause');
               },
               onAutoplayBlocked: () => { if (!cancelled) onBlocked(slot.id); },
-              onError: e => fail('YouTube再生エラー (' + e.data + ')'),
+              onError: e => {
+                const reason = [101,150].includes(e.data) ? '外部サイトへの埋め込みが許可されていません' : e.data===100 ? '非公開・削除済み、またはアクセス権が必要な動画です' : 'YouTube再生エラー ('+e.data+')';
+                fail(reason);
+              },
             },
           });
         } else {
@@ -131,14 +173,14 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTranspo
     setup();
     return () => {
       cancelled = true;
-      clearTimeout(readyTimer);
+      clearTimeout(readyTimer); clearInterval(nameTimer);
       if (registered) onUnready(slot.id, playerRef.current);
       try { rawPlayer?.destroy?.(); } catch {}
       try { playerRef.current?.pause(); } catch {}
       playerRef.current = null;
       host.replaceChildren();
     };
-  }, [parsed, slot.id, retry, onReady, onUnready, onError, onTransport, onBlocked]);
+  }, [parsed, slot.id, slot.url, retry, onReady, onUnready, onError, onTransport, onBlocked, onName]);
 
   useEffect(() => {
     try {
@@ -153,7 +195,8 @@ function ArchivePlayer({ slot, startTime, onReady, onUnready, onError, onTranspo
     {parsed && loading && <div className="player-loading">プレイヤーを読み込み中…</div>}
     {parsed && error && <div className="player-placeholder player-error"><b>{error}</b>
       <button onClick={() => { initialTime.current = startTime; setRetry(n => n + 1); }}>再読み込み</button>
-      <a href={sourceURL(parsed, startTime)} target="_blank" rel="noreferrer">元動画を開く ↗</a>
+      <a href={sourceURL(parsed, startTime)} target="_blank" rel="noreferrer">公式サイトで視聴・ログイン ↗</a>
+      <small>会員限定動画は加入済みアカウントで公式サイトにログインしてください。外部埋め込みが禁止されている場合は公式サイトでのみ視聴できます。</small>
     </div>}
   </div>;
 }
@@ -277,6 +320,15 @@ export default function App() {
   const [chatSlotId, setChatSlotId] = useState(initial.chatSlotId);
   const [chatVisible, setChatVisible] = useState(initial.chatVisible);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [manageOpen,setManageOpen]=useState(false);
+  const [removeConfirm,setRemoveConfirm]=useState(null);
+  const onName=useCallback((id,url,name)=>{
+    setSlots(prev=>{
+      const target=prev.find(s=>s.id===id && s.url===url);
+      if(!target || !isDefaultTitle(target))return prev;
+      return prev.map(s=>s.id===id?{...s,title:name}:s);
+    });
+  },[]);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [presetStore] = useState(() => {
     try { return {items:readPresets(localStorage), error:''}; }
@@ -471,13 +523,17 @@ export default function App() {
     setStatus('アーカイブを追加しました');
   };
   const removeSlot = id => {
+    if(calibrationRef.current)return;
+    const oldPlayer=players.current[id];
     delete players.current[id];
+    try{oldPlayer?.pause();}catch{}
     transportRef.current.remove(id);
     setSlots(prev => prev.filter(s => s.id !== id));
     delete startupRef.current[id];
     delete positionRef.current[id];
     setPositions({ ...positionRef.current });
     if (masterId === id) setMasterId(null);
+    setRemoveConfirm(null);
   };
 
   const seekAll = (masterSeconds) => {
@@ -509,7 +565,7 @@ export default function App() {
     syncBusy.current = 0;
     playerSamples.current = {};
     Object.values(players.current).forEach(p => { try { p.pause(); } catch {} });
-    setCalibrating(true); setMenuOpen(false);
+    setCalibrating(true); setMenuOpen(false); setManageOpen(false); setPresetsOpen(false);
     setNotice('基準動画に合わせて各動画のシークバーを個別に調整し、全動画を停止して「同期中・完了」を押してください。');
   };
   const finishCalibration = () => {
@@ -581,7 +637,7 @@ export default function App() {
       setPositions({...restored.positions}); setTime(restored.positions[restored.masterId]||0);
       setAudioActiveIds([]); setUrlInput('');
       transportRef.current.mode(false);
-      setPresetsOpen(false); setMenuOpen(false); setConfirmPreset(null);
+      setPresetsOpen(false); setMenuOpen(false); setManageOpen(false); setRemoveConfirm(null); setConfirmPreset(null);
       setNotice('「'+preset.name+'」を呼び出しました。');
     } catch(e) { setPresetNotice(e.message || '呼び出しに失敗しました。'); }
   };
@@ -590,8 +646,21 @@ export default function App() {
   return <main className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">V</div><div><h1>VCR MULTI VIEWER</h1><p>SYNCED ARCHIVE WORKSPACE</p></div></div>
-      <div className="top-meta">{calibrating ? <><button className="calibration-active" onClick={finishCalibration}>● 同期中・完了</button><button className="menu-button" onClick={cancelCalibration}>取消</button></> : <><button className="group-play" onClick={playAll} title="すべての動画を再生">▶ 全動画再生</button><button className="menu-button" onClick={pauseAll} title="すべての動画を一時停止">Ⅱ 停止</button></>}<span className="count-pill">{slots.length} / 9</span><button className="menu-button" disabled={calibrating} onClick={() => {setMenuOpen(false);setPresetsOpen(v=>!v);setConfirmPreset(null);}}>保存一覧</button><button className="menu-button" onClick={() => {setPresetsOpen(false);setMenuOpen(v => !v);}}>☰ メニュー</button></div>
+      <div className="top-meta">{calibrating ? <><button className="calibration-active" onClick={finishCalibration}>● 同期中・完了</button><button className="menu-button" onClick={cancelCalibration}>取消</button></> : <><button className="group-play" onClick={playAll} title="すべての動画を再生">▶ 全動画再生</button><button className="menu-button" onClick={pauseAll} title="すべての動画を一時停止">Ⅱ 停止</button></>}<span className="count-pill">{slots.length} / 9</span><button className="menu-button" disabled={calibrating} onClick={()=>{setMenuOpen(false);setPresetsOpen(false);setManageOpen(v=>!v);setRemoveConfirm(null);}}>動画管理</button><button className="menu-button" disabled={calibrating} onClick={() => {setManageOpen(false);setMenuOpen(false);setPresetsOpen(v=>!v);setConfirmPreset(null);}}>保存一覧</button><button className="menu-button" onClick={() => {setManageOpen(false);setPresetsOpen(false);setMenuOpen(v => !v);}}>☰ メニュー</button></div>
     </header>
+    {manageOpen && <div className="settings-menu manage-menu">
+      <div className="settings-head"><strong>動画管理</strong><button onClick={()=>{setManageOpen(false);setRemoveConfirm(null);}}>閉じる ×</button></div>
+      <p>削除すると現在の画面から動画を取り除きます。保存一覧・取得済みコメントは削除されません。</p>
+      <div className="preset-list">
+        {slots.filter(s=>s.url).length===0 && <p>動画がありません。</p>}
+        {slots.filter(s=>s.url).map(s=><div className="preset-item" key={s.id}>
+          <div className="preset-summary"><strong>{slots.findIndex(x=>x.id===s.id)+1}. {s.title || 'アーカイブ'}</strong><small>{parseArchive(s.url)?.platform==='youtube'?'YouTube':'Twitch'}</small></div>
+          {removeConfirm===s.id ? <div className="preset-actions"><button className="remove-confirm" onClick={()=>removeSlot(s.id)}>削除を確定</button><button onClick={()=>setRemoveConfirm(null)}>取消</button></div> : <button onClick={()=>setRemoveConfirm(s.id)}>動画を閉じる</button>}
+        </div>)}
+      </div>
+      <p>会員限定動画：加入済みのアカウントで公式サイトにログインし、必要ならこのサイトのサードパーティCookieを許可して再読み込みしてください。埋め込み制限は解除できません。</p>
+      <div className="account-links"><a href="https://www.youtube.com/" target="_blank" rel="noreferrer">YouTubeを開く ↗</a><a href="https://www.twitch.tv/" target="_blank" rel="noreferrer">Twitchを開く ↗</a></div>
+    </div>}
     {presetsOpen && <div className="settings-menu presets-menu">
       <div className="settings-head"><strong>アーカイブ保存一覧</strong><button onClick={()=>{setPresetsOpen(false);setConfirmPreset(null);}}>閉じる ×</button></div>
       <form className="preset-create" onSubmit={e=>{e.preventDefault();savePreset();}}>
@@ -629,18 +698,19 @@ export default function App() {
       <div className={'workspace-layout' + (chatVisible ? '' : ' chat-closed')}>
         <div className="video-area">
           <div className={'video-grid ' + layoutClass}>
-            {slots.map((slot, index) => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id}>
-              <ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} />
+            {[...slots].sort((a,b)=>a.id.localeCompare(b.id)).map(slot => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id} style={{order:slots.findIndex(s=>s.id===slot.id)}}>
+              <ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} onName={onName} />
               <div className="card-controls">
                 {calibrating && <span className={'calibration-label'+(slot.id===effectiveMaster?' reference':'')}>{slot.id===effectiveMaster?'基準':'調整'}</span>}
-                <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />
+                <button className="move-earlier" disabled={slots[0]?.id===slot.id || calibrating} title="ひとつ前へ移動" aria-label={(slot.title || '動画')+'をひとつ前へ移動'} onClick={()=>setSlots(prev=>moveEarlier(prev,slot.id))}>←</button>
+                <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value, titleManual: true })} aria-label="配信者名" placeholder="配信者名 / メモ" />
                 <div className="card-actions">
-                  {parseArchive(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title={slot.url} aria-label="元の動画を開く">↗</a>}
-                  <button className={slot.muted ? '' : 'sound-on'} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}>{slot.muted ? 'ミュート' : '音声ON'}</button>
+                  {parseArchive(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title="公式サイトで現在位置から視聴（ログイン・会員限定動画にも）" aria-label="公式サイトで視聴">↗</a>}
+                  <button className={'sound-icon '+(slot.muted?'':'sound-on')} title={slot.muted?'ミュート解除':'ミュート'} aria-label={slot.muted?'ミュート解除':'ミュート'} aria-pressed={!slot.muted} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}><SoundIcon muted={slot.muted}/></button>
                   <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />
                   <span className="volume-value">{slot.volume ?? 70}%</span>
                   <button className="chat-toggle" onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>
-                  <button className="danger-quiet" disabled={calibrating} onClick={() => removeSlot(slot.id)} aria-label="削除">×</button>
+
                 </div>
 
               </div>

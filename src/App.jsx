@@ -156,6 +156,7 @@ export default function App() {
   const [playersReady, setPlayersReady] = useState({});
   const [chatSlotId, setChatSlotId] = useState(null);
   const [chatVisible, setChatVisible] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [audioActiveIds, setAudioActiveIds] = useState([]);
   const players = useRef({});
   const syncBusy = useRef(false);
@@ -315,8 +316,9 @@ export default function App() {
   return <main className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">V</div><div><h1>VCR MULTI VIEWER</h1><p>SYNCED ARCHIVE WORKSPACE</p></div></div>
-      <div className="top-meta"><span className="live-dot" /> LOCAL AUTOSAVE <span className="count-pill">{slots.length} / 9</span></div>
+      <div className="top-meta"><span className="count-pill">{slots.length} / 9</span><button className="menu-button" onClick={() => setMenuOpen(v => !v)}>☰ メニュー</button></div>
     </header>
+    {menuOpen && <div className="settings-menu"><div className="settings-head"><strong>同期設定</strong><button onClick={() => setMenuOpen(false)}>閉じる ×</button></div><p>最初に各動画の同じ場面を表示し、「現在位置を基準に登録」を押してください。以降は自動でシーク・再生を同期します。</p><label>基準動画 <select value={effectiveMaster || ""} onChange={e => setMaster(e.target.value)}>{slots.map((s,i) => <option key={s.id} value={s.id}>{i+1}. {s.title || "アーカイブ"}</option>)}</select></label><div className="settings-slots">{slots.filter(s => s.id !== effectiveMaster).map((s,i) => <div className="settings-slot" key={s.id}><span>{s.title || "アーカイブ " + (i+1)}<small> 差分 {s.offset >= 0 ? "+" : "−"}{formatTime(Math.abs(s.offset || 0))}</small></span><button onClick={() => adjustOffset(s.id,-10)}>−10秒</button><button onClick={() => adjustOffset(s.id,10)}>＋10秒</button><button onClick={() => alignSlot(s.id)}>現在位置を基準に登録</button></div>)}</div><div className="settings-footer"><button onClick={playAll}>すべて再生</button><button onClick={pauseAll}>すべて停止</button><button onClick={() => seekAll(time)}>現在時刻に揃える</button><span>{status}</span></div></div>}
     <section className="toolbar">
       <div className="url-entry"><span className="url-icon">↗</span><input value={urlInput} onChange={e => setUrlInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && addArchive()} placeholder="YouTube / Twitch アーカイブURLを貼り付け" /><button onClick={addArchive}>＋ 追加</button></div>
       <div className="toolbar-hint">YouTube VOD・Twitch VOD に対応</div>
@@ -325,7 +327,7 @@ export default function App() {
       <div className="workspace-layout">
         <div className="video-area">
           <div className={'video-grid ' + layoutClass}>
-            {slots.map((slot, index) => <article className={'video-card ' + (slot.id === effectiveMaster ? 'is-master' : '') + (audioActiveIds.includes(slot.id) ? ' audio-active' : '')} key={slot.id}>
+            {slots.map((slot, index) => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id}>
               <ArchivePlayer slot={slot} index={index} onReady={registerPlayer} onTime={reportTime} onError={reportError} />
               <div className="card-controls">
                 <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />
@@ -336,11 +338,11 @@ export default function App() {
                   <button className="chat-toggle" onClick={() => { setChatSlotId(slot.id); setChatVisible(true); }}>コメント</button>
                   <button className="danger-quiet" onClick={() => removeSlot(slot.id)} aria-label="削除">×</button>
                 </div>
-                {slot.id !== effectiveMaster && <div className="offset-row"><span>OFFSET {slot.offset >= 0 ? '+' : '−'}{formatTime(Math.abs(slot.offset))}</span><button onClick={() => adjustOffset(slot.id, -10)}>−10秒</button><button onClick={() => adjustOffset(slot.id, 10)}>＋10秒</button><button onClick={() => alignSlot(slot.id)}>現在位置で同期</button></div>}
+
               </div>
             </article>)}
           </div>
-          {slots.length < 9 && <button className="add-tile" onClick={() => document.querySelector('.url-entry input')?.focus()}><span>＋</span> アーカイブを追加</button>}
+
         </div>
         {chatVisible ? <aside className="chat-panel">
           <div className="chat-panel-head"><div><span className="eyebrow">CHAT REPLAY</span><h2>コメント欄</h2></div><button onClick={() => setChatVisible(false)}>閉じる</button></div>
@@ -349,12 +351,8 @@ export default function App() {
           </select>
           <ChatReplay slot={slots.find(s => s.id === (slots.some(x => x.id === chatSlotId) ? chatSlotId : slots[0]?.id))} currentTime={time} />
         </aside> : <button className="show-chat-button" onClick={() => setChatVisible(true)}>コメント欄を表示</button>}
+      </div>
     </section>
-    <section className="sync-dock">
-      <div className="sync-heading"><div><span className="eyebrow">SYNC TIMELINE</span><h2>同期コントロール</h2></div><div className="master-indicator">● ALL PLAYER SYNC</div></div>
-      <div className="timeline-row"><strong>{formatTime(time)}</strong><input aria-label="マスター再生位置（秒）" type="number" min="0" value={Math.floor(time)} onChange={e => seekAll(Math.max(0, Number(e.target.value) || 0))} /><button onClick={() => seekAll(Math.max(0, time - 10))}>−10秒</button><button onClick={() => seekAll(time + 10)}>＋10秒</button><button className="primary" onClick={playAll}>全画面再生</button><button onClick={pauseAll}>全画面停止</button></div>
-      <div className="status-line"><span className="status-dot" />{status}<span className="status-spacer" />同期は手動で登録した時間差を基準にします</div>
-    </section>
-    <footer>VCR MULTI VIEWER <span>•</span> YouTube / Twitch VOD <span>•</span> Browser autosave</footer>
+
   </main>;
 }

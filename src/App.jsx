@@ -311,7 +311,7 @@ export default function App() {
     </section>
     <section className="workspace">
       <div className="workspace-layout">\n      <div className={'video-grid ' + layoutClass}>
-        {slots.map((slot, index) => <article className={'video-card ' + (slot.id === effectiveMaster ? 'is-master' : '')} key={slot.id}>
+        {slots.map((slot, index) => <article className={'video-card ' + (slot.id === effectiveMaster ? 'is-master' : '') + (audioActiveIds.includes(slot.id) ? ' audio-active' : '')} key={slot.id}>
           <ArchivePlayer slot={slot} index={index} isMaster={slot.id === effectiveMaster} onReady={registerPlayer} onTime={reportTime} onError={reportError} />
           <div className="card-controls">
             <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />

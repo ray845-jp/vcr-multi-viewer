@@ -156,17 +156,38 @@ export default function App() {
   const reportError = useCallback((id, message) => setStatus(message), []);
   const reportTime = useCallback(() => {}, []);
 
+  const lastMasterSample = useRef(null);
   useEffect(() => {
+    lastMasterSample.current = null;
     const timer = setInterval(() => {
       const master = players.current[effectiveMaster];
       if (!master || syncBusy.current) return;
       try {
         const current = master.getTime();
-        if (Number.isFinite(current)) setTime(current);
+        const now = Date.now();
+        if (!Number.isFinite(current)) return;
+        setTime(current);
+        const previous = lastMasterSample.current;
+        if (previous) {
+          const expected = previous.time + (now - previous.at) / 1000;
+          // A large discontinuity indicates a manual seek in the master player.
+          if (Math.abs(current - expected) > 1.5) {
+            const masterOffset = slots.find(s => s.id === effectiveMaster)?.offset || 0;
+            syncBusy.current = true;
+            slots.forEach(s => {
+              if (s.id === effectiveMaster) return;
+              const p = players.current[s.id];
+              const target = current + s.offset - masterOffset;
+              if (p && target >= 0) { try { p.seek(target); } catch {} }
+            });
+            setTimeout(() => { syncBusy.current = false; }, 900);
+          }
+        }
+        lastMasterSample.current = { time: current, at: now };
       } catch {}
-    }, 500);
+    }, 350);
     return () => clearInterval(timer);
-  }, [effectiveMaster]);
+  }, [effectiveMaster, slots]);
 
   const updateSlot = (id, patch) => setSlots(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
   const addArchive = () => {

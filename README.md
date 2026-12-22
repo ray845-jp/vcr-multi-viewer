@@ -69,3 +69,20 @@ images and unknown codes fall back to text.
 
 ## Experimental per-video audio panning
 See [audio-extension/README.md](audio-extension/README.md) for Chrome/Edge setup and limitations.
+
+## Local video archives (Chrome / Edge)
+Use **＋ ローカル動画**, choose a folder containing a supported video (MP4 or
+WebM recommended) and its matching yt-dlp chat replay file:
+```
+archive.mp4
+archive.live_chat.json
+archive.info.json  (optional creator metadata)
+```
+Only download content you are authorized to save. Local files are read using
+browser file handles, not uploaded or copied into browser storage. Local
+archives can be combined with online archives and use existing manual sync,
+play/pause, seek, volume, chat replay, audio pan and named collections.
+The browser stores read-only directory handles in IndexedDB. On recall, it may
+ask you to allow access again. Keep the file names and folder location unchanged.
+The helper is not required for local playback or local chat. The feature does
+not download videos, bypass platform access restrictions or manage credentials.

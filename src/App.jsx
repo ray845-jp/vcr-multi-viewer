@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { LOCAL_PREFIX, localId, listLocalVideos, registerLocal, getLocalRecord, localPermission, localFile, localAccessChanged, localPan, disposeLocalPan } from './localLibrary.js';
 import { createTransport, captureOffsets } from './transport.js';
 import { snapshotSession, readPresets, writePresets, restorePreset } from './presets.js';
 import { moveEarlier, isDefaultTitle, displayName } from './archiveControls.js';
@@ -10,6 +11,8 @@ import { safeEmoteURL, parseTwitchReplay, createShortcodeMap, replaceShortcodes,
 import { parseChatReplay, messagesAt, loadChat, saveChat, deleteChat } from './chatReplay.js';
 
 function parseArchive(input) {
+  const lid=localId(input);
+  if(lid)return {platform:'local',id:lid};
   try {
     const u = new URL(input.trim());
     const host = u.hostname.replace(/^www\./, '').replace(/^m\./, '');
@@ -39,7 +42,8 @@ function PanControls({disabled,onNotice}) {
   const [mode,setMode]=useState('both');
   const [busy,setBusy]=useState(false);
   const timer=useRef(null);
-  const getFrame=()=>ref.current?.closest('.video-card')?.querySelector('.player-host iframe');
+  const getFrame=()=>ref.current?.closest('.video-card')?.querySelector('.player-host iframe, video.local-video');
+
   useEffect(()=>{
     const receive=e=>{
       const req=request.current;
@@ -56,8 +60,17 @@ function PanControls({disabled,onNotice}) {
     window.addEventListener('message',receive);
     return ()=>{window.removeEventListener('message',receive);clearInterval(refresh);clearTimeout(timer.current);};
   },[onNotice]);
-  const change=next=>{
+  const change=async next=>{
     const frame=getFrame();
+    if(frame instanceof HTMLVideoElement){
+      if(!frame.currentSrc || frame.readyState<1){onNotice('動画の読み込みが完了してから操作してください。');return;}
+      const target=mode===next?'both':next;
+      frameRef.current=frame;setBusy(true);
+      try{await localPan(frame,target);if(getFrame()===frame)setMode(target);}
+      catch(e){onNotice(e.message||'左右振り分けに失敗しました。');}
+      finally{setBusy(false);}
+      return;
+    }
     let origin='';
     try{origin=new URL(frame?.src).origin;}catch{}
     if(!frame?.contentWindow || !['https://www.youtube.com','https://www.youtube-nocookie.com','https://player.twitch.tv'].includes(origin)){
@@ -364,9 +377,125 @@ function YouTubeChat({ parsed, currentTime }) {
     </div>}
   </div>;
 }
+function LocalArchivePlayer({slot,startTime,onReady,onUnready,onError,onTransport,onBlocked}) {
+  const id=localId(slot.url);
+  const videoRef=useRef(null), apiRef=useRef(null), startRef=useRef(startTime);
+  startRef.current=startTime;
+  const [record,setRecord]=useState(null),[src,setSrc]=useState(''),[error,setError]=useState('');
+  const [needsPermission,setNeedsPermission]=useState(false),[attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let cancelled=false, objectURL='';
+    setSrc('');setError('');setNeedsPermission(false);
+    (async()=>{
+      try{
+        const rec=await getLocalRecord(id);
+        if(cancelled)return;
+        if(!rec)throw Error('登録情報がありません。ローカル動画から追加し直してください。');
+        setRecord(rec);
+        if(!await localPermission(rec)){if(!cancelled)setNeedsPermission(true);return;}
+        const file=await localFile(rec);
+        if(cancelled)return;
+        objectURL=URL.createObjectURL(file);setSrc(objectURL);
+      }catch(e){if(!cancelled)setError(e.message||'ファイルを開けません。');}
+    })();
+    return ()=>{cancelled=true;if(objectURL)URL.revokeObjectURL(objectURL);};
+  },[id,attempt]);
+  useEffect(()=>{
+    const v=videoRef.current;
+    if(!src || !v)return;
+    let registered=false,waiting=false;
+    const notifyPlay=()=>{if(registered)onTransport(slot.id,'play');};
+    const notifyPause=()=>{if(registered&&!v.ended)onTransport(slot.id,'pause');};
+    const onWait=()=>{waiting=true;},onPlaying=()=>{waiting=false;};
+    const api={
+      getTime:()=>v.currentTime,
+      seek:t=>{if(Number.isFinite(t))v.currentTime=Math.min(Math.max(0,t),Number.isFinite(v.duration)?v.duration:Infinity);},
+      play:()=>{v.play().catch(()=>onBlocked(slot.id));},
+      pause:()=>v.pause(),
+      getState:()=>v.seeking||(!v.paused&&waiting)?3:v.ended?0:v.paused?2:1,
+      mute:b=>{v.muted=Boolean(b);},setVolume:n=>{v.volume=Math.max(0,Math.min(1,n/100));}
+    };
+    const ready=()=>{
+      if(registered)return;
+      const start=Math.min(Math.max(0,startRef.current||0),Number.isFinite(v.duration)?v.duration:Infinity);
+      try{api.seek(start);}catch{}
+      registered=true;apiRef.current=api;onReady(slot.id,api,start);
+    };
+    const fail=()=>{if(registered){onUnready(slot.id,api);registered=false;}setError('動画を再生できません。MP4（H.264/AAC）などブラウザ対応形式を確認してください。');onError(slot.id,'ローカル動画の再生エラー');};
+    v.addEventListener('loadedmetadata',ready);v.addEventListener('play',notifyPlay);v.addEventListener('pause',notifyPause);
+    v.addEventListener('waiting',onWait);v.addEventListener('playing',onPlaying);v.addEventListener('error',fail);
+    if(v.readyState>=1)ready();
+    return ()=>{
+      registered=false;onUnready(slot.id,api);apiRef.current=null;
+      v.removeEventListener('loadedmetadata',ready);v.removeEventListener('play',notifyPlay);v.removeEventListener('pause',notifyPause);
+      v.removeEventListener('waiting',onWait);v.removeEventListener('playing',onPlaying);v.removeEventListener('error',fail);
+      v.pause();disposeLocalPan(v);
+    };
+  },[src,slot.id,onReady,onUnready,onError,onTransport,onBlocked]);
+  useEffect(()=>{
+    const v=videoRef.current;if(v){v.muted=Boolean(slot.muted);v.volume=Math.max(0,Math.min(1,(slot.volume??70)/100));}
+  },[src,slot.muted,slot.volume]);
+  const authorize=async()=>{
+    try{
+      if(await record.dir.requestPermission({mode:'read'})!=='granted')throw Error('読み取りが許可されませんでした。');
+      setNeedsPermission(false);setAttempt(n=>n+1);localAccessChanged();
+    }catch(e){setError(e.message||'読み取り許可に失敗しました。');}
+  };
+  return <div className="video-frame">
+    {src && <video key={src} className="local-video" ref={videoRef} src={src} controls playsInline preload="metadata" />}
+    {!src && !error && !needsPermission && <div className="player-loading">ローカル動画を読み込み中…</div>}
+    {(error||needsPermission) && <div className="player-placeholder player-error">
+      <b>{error||'ローカル動画の読み取り許可が必要です。'}</b>
+      {needsPermission?<button onClick={authorize}>フォルダのアクセスを許可</button>:<button onClick={()=>setAttempt(n=>n+1)}>再読み込み</button>}
+    </div>}
+  </div>;
+}
+function LocalChat({id,currentTime}) {
+  const [messages,setMessages]=useState(null),[record,setRecord]=useState(null);
+  const [error,setError]=useState(''),[needsPermission,setNeedsPermission]=useState(false),[attempt,setAttempt]=useState(0);
+  const listRef=useRef(null);
+  useEffect(()=>{
+    const refresh=()=>setAttempt(n=>n+1);
+    window.addEventListener('vcr-local-access',refresh);
+    return ()=>window.removeEventListener('vcr-local-access',refresh);
+  },[]);
+  useEffect(()=>{
+    let cancelled=false;
+    setError('');setNeedsPermission(false);setMessages(null);
+    (async()=>{
+      try{
+        const rec=await getLocalRecord(id);
+        if(cancelled)return;
+        if(!rec)throw Error('ローカル動画の登録情報がありません。');
+        setRecord(rec);
+        if(!await localPermission(rec)){if(!cancelled)setNeedsPermission(true);return;}
+        const file=await localFile(rec,'chat');
+        const rows=parseChatReplay(await file.text());
+        if(!cancelled)setMessages(rows);
+      }catch(e){if(!cancelled)setError(e.name==='NotFoundError'?'動画と同じ名前の .live_chat.json を同じフォルダに置いてください。':e.message||'コメントを読み込めません。');}
+    })();
+    return ()=>{cancelled=true;};
+  },[id,attempt]);
+  const visible=useMemo(()=>messagesAt(messages||[],currentTime),[messages,currentTime]);
+  const last=visible.at(-1);
+  useEffect(()=>{if(listRef.current)listRef.current.scrollTop=listRef.current.scrollHeight;},[last,messages]);
+  const authorize=async()=>{
+    try{if(await record.dir.requestPermission({mode:'read'})!=='granted')throw Error('読み取りが許可されませんでした。');localAccessChanged();}
+    catch(e){setError(e.message);}
+  };
+  return <div className="chat-replay replay-local">
+    <div className="chat-replay-tools"><p>ローカルコメント ｜ {messages?messages.length.toLocaleString()+' 件':needsPermission?'アクセス許可待ち':error?'未読み込み':'読み込み中…'} ｜ {formatTime(currentTime)}</p>
+      {error&&<p role="alert">{error}</p>}
+      <div className="chat-file-actions">{needsPermission?<button onClick={authorize}>フォルダのアクセスを許可</button>:<button onClick={()=>setAttempt(n=>n+1)}>コメントを再読み込み</button>}</div>
+    </div>
+    {messages&&<div className="chat-message-list" ref={listRef}>{visible.length===0?<p>この再生位置までにチャットはありません。</p>:visible.map((m,i)=><div className="chat-message" key={m.time+'-'+m.author+'-'+i}><strong>{chatAuthor(m.author,'youtube')}</strong> {m.donation&&<span className="chat-donation">{m.donation} </span>}<ChatBody message={m}/></div>)}</div>}
+  </div>;
+}
+
 function ChatReplay({ slot, currentTime }) {
   const parsed = slot ? parseArchive(slot.url) : null;
   if (!parsed) return <div className="chat-empty">表示するアーカイブを選択してください。</div>;
+  if(parsed.platform==='local')return <LocalChat key={parsed.id} id={parsed.id} currentTime={currentTime}/>;
   return <YouTubeChat key={parsed.platform+'-'+parsed.id} parsed={parsed} currentTime={currentTime} />;
 }
 
@@ -395,6 +524,9 @@ export default function App() {
   const [chatVisible, setChatVisible] = useState(initial.chatVisible);
   const [menuOpen, setMenuOpen] = useState(false);
   const [manageOpen,setManageOpen]=useState(false);
+  const [localFolder,setLocalFolder]=useState(null);
+  const [localFiles,setLocalFiles]=useState([]);
+  const [localBusy,setLocalBusy]=useState(false);
   const [removeConfirm,setRemoveConfirm]=useState(null);
   const onName=useCallback((id,url,name)=>{
     setSlots(prev=>{
@@ -584,7 +716,7 @@ export default function App() {
   const addArchive = () => {
     if (calibrationRef.current) return;
     const parsed = parseArchive(urlInput);
-    if (!parsed) { setStatus('URLを認識できません。YouTubeまたはTwitchのVOD URLを確認してください'); return; }
+    if (!parsed || parsed.platform==='local') { setStatus('URLを認識できません。YouTubeまたはTwitchのVOD URLを確認してください'); return; }
     if (slots.length >= 9) { setStatus('登録できるアーカイブは最大9件です'); return; }
     const empty = slots.find(s => !s.url);
     if (empty) {
@@ -595,6 +727,35 @@ export default function App() {
     }
     setUrlInput('');
     setStatus('アーカイブを追加しました');
+  };
+  const chooseLocalFolder=async()=>{
+    if(calibrationRef.current||localBusy)return;
+    if(!window.showDirectoryPicker){setNotice('ローカル動画はデスクトップ版ChromeまたはEdgeで利用してください。');return;}
+    try{
+      const dir=await window.showDirectoryPicker({mode:'read'});
+      setLocalBusy(true);
+      const files=await listLocalVideos(dir);
+      setLocalFolder(dir);setLocalFiles(files);
+      setMenuOpen(false);setPresetsOpen(false);setManageOpen(false);
+    }catch(e){if(e.name!=='AbortError')setNotice(e.message||'フォルダを開けません。');}
+    finally{setLocalBusy(false);}
+  };
+  const addLocal=async filename=>{
+    if(calibrationRef.current||localBusy||!localFolder)return;
+    if(sessionRef.current.slots.filter(s=>s.url).length>=9){setNotice('登録できるアーカイブは最大9件です。');return;}
+    setLocalBusy(true);
+    try{
+      const rec=await registerLocal(localFolder,filename);
+      if(calibrationRef.current)return;
+      const next={...blankSlot(),url:LOCAL_PREFIX+rec.id,title:rec.title};
+      setSlots(prev=>{
+        if(prev.filter(s=>s.url).length>=9)return prev;
+        const empty=prev.find(s=>!s.url);
+        return empty?prev.map(s=>s.id===empty.id?next:s):[...prev,next];
+      });
+      setLocalFolder(null);setLocalFiles([]);setNotice('ローカル動画を追加しました。');
+    }catch(e){setNotice(e.message||'ローカル動画を追加できません。');}
+    finally{setLocalBusy(false);}
   };
   const removeSlot = id => {
     if(calibrationRef.current)return;
@@ -639,7 +800,7 @@ export default function App() {
     syncBusy.current = 0;
     playerSamples.current = {};
     Object.values(players.current).forEach(p => { try { p.pause(); } catch {} });
-    setCalibrating(true); setMenuOpen(false); setManageOpen(false); setPresetsOpen(false);
+    setCalibrating(true); setMenuOpen(false); setManageOpen(false); setPresetsOpen(false); setLocalFolder(null);
     setNotice('基準動画に合わせて各動画のシークバーを個別に調整し、全動画を停止して「同期中・完了」を押してください。');
   };
   const finishCalibration = () => {
@@ -722,13 +883,19 @@ export default function App() {
       <div className="brand"><div className="brand-mark">V</div><div><h1>VCR MULTI VIEWER</h1><p>SYNCED ARCHIVE WORKSPACE</p></div></div>
       <div className="top-meta">{calibrating ? <><button className="calibration-active" onClick={finishCalibration}>● 同期中・完了</button><button className="menu-button" onClick={cancelCalibration}>取消</button></> : <><button className="group-play" onClick={playAll} title="すべての動画を再生">▶ 全動画再生</button><button className="menu-button" onClick={pauseAll} title="すべての動画を一時停止">Ⅱ 停止</button></>}<span className="count-pill">{slots.length} / 9</span><button className="menu-button" disabled={calibrating} onClick={()=>{setMenuOpen(false);setPresetsOpen(false);setManageOpen(v=>!v);setRemoveConfirm(null);}}>動画管理</button><button className="menu-button" disabled={calibrating} onClick={() => {setManageOpen(false);setMenuOpen(false);setPresetsOpen(v=>!v);setConfirmPreset(null);}}>保存一覧</button><button className="menu-button" onClick={() => {setManageOpen(false);setPresetsOpen(false);setMenuOpen(v => !v);}}>☰ メニュー</button></div>
     </header>
+    {localFolder && <div className="settings-menu local-menu">
+      <div className="settings-head"><strong>ローカル動画を追加</strong><button disabled={localBusy} onClick={()=>{setLocalFolder(null);setLocalFiles([]);}}>閉じる ×</button></div>
+      <p>{localFolder.name} 内の動画を選んでください。同名の .live_chat.json は自動で読み込みます。</p>
+      <div className="preset-list">{localFiles.length===0&&<p>対応する動画が見つかりません（MP4 / WebM / M4V / MOV / OGV）。</p>}
+      {localFiles.map(f=><div key={f.filename} className="preset-item"><div className="preset-summary"><strong>{f.filename}</strong><small>{f.hasChat?'コメントあり':'コメントなし'}</small></div><button disabled={localBusy||calibrating} className="primary" onClick={()=>addLocal(f.filename)}>追加</button></div>)}</div>
+    </div>}
     {manageOpen && <div className="settings-menu manage-menu">
       <div className="settings-head"><strong>動画管理</strong><button onClick={()=>{setManageOpen(false);setRemoveConfirm(null);}}>閉じる ×</button></div>
       <p>削除すると現在の画面から動画を取り除きます。保存一覧・取得済みコメントは削除されません。</p>
       <div className="preset-list">
         {slots.filter(s=>s.url).length===0 && <p>動画がありません。</p>}
         {slots.filter(s=>s.url).map(s=><div className="preset-item" key={s.id}>
-          <div className="preset-summary"><strong>{slots.findIndex(x=>x.id===s.id)+1}. {s.title || 'アーカイブ'}</strong><small>{parseArchive(s.url)?.platform==='youtube'?'YouTube':'Twitch'}</small></div>
+          <div className="preset-summary"><strong>{slots.findIndex(x=>x.id===s.id)+1}. {s.title || 'アーカイブ'}</strong><small>{localId(s.url)?'ローカル動画':parseArchive(s.url)?.platform==='youtube'?'YouTube':'Twitch'}</small></div>
           {removeConfirm===s.id ? <div className="preset-actions"><button className="remove-confirm" onClick={()=>removeSlot(s.id)}>削除を確定</button><button onClick={()=>setRemoveConfirm(null)}>取消</button></div> : <button onClick={()=>setRemoveConfirm(s.id)}>動画を閉じる</button>}
         </div>)}
       </div>
@@ -766,20 +933,22 @@ export default function App() {
     {notice && <div className={'sync-notice'+(calibrating?' editing':'')} role="status"><span>{notice}</span>{!calibrating && <button onClick={()=>setNotice('')} aria-label="通知を閉じる">×</button>}</div>}
     <section className="toolbar">
       <div className="url-entry"><span className="url-icon">↗</span><input value={urlInput} onChange={e => setUrlInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && addArchive()} placeholder="YouTube / Twitch アーカイブURLを貼り付け" /><button disabled={calibrating} onClick={addArchive}>＋ 追加</button></div>
-      <div className="toolbar-hint">YouTube VOD・Twitch VOD に対応</div>
+      <button className="local-add-button" disabled={calibrating||localBusy} onClick={chooseLocalFolder}>＋ ローカル動画</button>
+      <div className="toolbar-hint">YouTube VOD・Twitch VOD・ローカル動画に対応</div>
     </section>
     <section className="workspace">
       <div className={'workspace-layout' + (chatVisible ? '' : ' chat-closed')}>
         <div className="video-area">
           <div className={'video-grid ' + layoutClass}>
             {[...slots].sort((a,b)=>a.id.localeCompare(b.id)).map(slot => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id} style={{order:slots.findIndex(s=>s.id===slot.id)}}>
-              <ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} onName={onName} />
+              {localId(slot.url)?<LocalArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked}/>:<ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} onName={onName} />}
               <div className="card-controls">
                 {calibrating && <span className={'calibration-label'+(slot.id===effectiveMaster?' reference':'')}>{slot.id===effectiveMaster?'基準':'調整'}</span>}
                 <button className="move-earlier" disabled={slots[0]?.id===slot.id || calibrating} title="ひとつ前へ移動" aria-label={(slot.title || '動画')+'をひとつ前へ移動'} onClick={()=>setSlots(prev=>moveEarlier(prev,slot.id))}>←</button>
                 <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value, titleManual: true })} aria-label="配信者名" placeholder="配信者名 / メモ" />
                 <div className="card-actions">
-                  {parseArchive(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title="公式サイトで現在位置から視聴（ログイン・会員限定動画にも）" aria-label="公式サイトで視聴">↗</a>}
+                  {localId(slot.url)&&<span className="local-label" title="PC内の動画">LOCAL</span>}
+                  {parseArchive(slot.url) && !localId(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title="公式サイトで現在位置から視聴（ログイン・会員限定動画にも）" aria-label="公式サイトで視聴">↗</a>}
                   <button className={'sound-icon '+(slot.muted?'':'sound-on')} title={slot.muted?'ミュート解除':'ミュート'} aria-label={slot.muted?'ミュート解除':'ミュート'} aria-pressed={!slot.muted} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}><SoundIcon muted={slot.muted}/></button>
                   <PanControls disabled={!slot.url} onNotice={setNotice} />
                   <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />

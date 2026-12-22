@@ -173,9 +173,13 @@ export default function App() {
     const parsed = parseArchive(urlInput);
     if (!parsed) { setStatus('URLを認識できません。YouTubeまたはTwitchのVOD URLを確認してください'); return; }
     if (slots.length >= 9) { setStatus('登録できるアーカイブは最大9件です'); return; }
-    const next = { ...blankSlot(), url: urlInput.trim(), title: parsed.platform === 'youtube' ? 'YouTube archive' : 'Twitch archive' };
-    setSlots(prev => [...prev, next]);
-    if (!effectiveMaster) setMasterId(next.id);
+    const empty = slots.find(s => !s.url);
+    if (empty) {
+      updateSlot(empty.id, { url: urlInput.trim(), title: parsed.platform === 'youtube' ? 'YouTube archive' : 'Twitch archive' });
+    } else {
+      const next = { ...blankSlot(), url: urlInput.trim(), title: parsed.platform === 'youtube' ? 'YouTube archive' : 'Twitch archive' };
+      setSlots(prev => [...prev, next]);
+    }
     setUrlInput('');
     setStatus('アーカイブを追加しました');
   };

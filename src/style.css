@@ -83,3 +83,12 @@ footer{flex:0 0 auto;padding:7px 0 0;font-size:8px}
 .settings-footer{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}.settings-footer span{font-size:10px;color:#91a2b5}
 @media(max-width:900px){.workspace-layout{grid-template-columns:minmax(0,1fr) 235px}.volume-slider{width:42px}.card-actions button{padding:3px}}
 @media(max-width:650px){.workspace-layout{grid-template-columns:minmax(0,1fr) 155px}.card-actions .volume-slider{width:25px}.card-actions button{font-size:8px;padding:2px}.top-meta{display:flex}.brand h1{font-size:10px}.settings-slot{flex-wrap:wrap}}
+
+/* Local replay remains readable without loading third-party chat iframes. */
+.player-loading{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);padding:8px;background:#101318df;color:#aab4c2;font-size:11px;pointer-events:none;border-radius:4px}
+.player-error{padding:12px;text-align:center}.player-error button,.chat-replay-tools button{background:#272e3b;color:#e8ebf1;border:1px solid #485468;border-radius:4px;padding:5px 8px;cursor:pointer;font-size:11px}
+.player-error a,.chat-replay-tools a,.source-link{color:#bdabff;font-size:11px;text-decoration:none}.source-link{padding:2px 3px;font-size:13px}
+.replay-local{overflow:hidden}.chat-replay-tools{padding:8px;border-bottom:1px solid #343e4c;overflow:auto;flex:0 1 auto;max-height:65%}.chat-replay-tools p{font-size:11px;padding:0;margin:7px 0;line-height:1.6}.chat-file-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.chat-replay-tools details{color:#aab4c2;font-size:11px;line-height:1.5}.chat-replay-tools summary{cursor:pointer;color:#c2a9ff}.chat-replay-tools code{display:block;overflow-wrap:anywhere;padding:6px;background:#10151d;margin:6px 0;user-select:all}
+.chat-message-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 8px}.chat-message{font-size:12px;line-height:1.5;padding:4px 0;overflow-wrap:anywhere;border-bottom:1px solid #ffffff0a}.chat-message time{font-size:10px;color:#8793a4;font-variant-numeric:tabular-nums}.chat-message strong{font-size:11px;color:#a8c7f8}.chat-donation{color:#f0d05b}.chat-message-list p{font-size:11px}
+.workspace-layout.chat-closed{grid-template-columns:minmax(0,1fr) auto}.workspace-layout.chat-closed .show-chat-button{writing-mode:vertical-rl;padding:8px 4px;font-size:11px}

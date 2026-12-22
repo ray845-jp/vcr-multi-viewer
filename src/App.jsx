@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-const STORE_KEY = 'vcr-multi-viewer-v1';
-const blankSlot = () => ({ id: crypto.randomUUID(), url: '', title: '', offset: 0, muted: true, volume: 70 });
+import { loadPlayerApi } from './playerApi.js';
+import { blankSlot, readSession, writeSession } from './session.js';
+import { parseChatReplay, messagesAt, loadChat, saveChat, deleteChat } from './chatReplay.js';
 
 function parseArchive(input) {
   try {
     const u = new URL(input.trim());
     const host = u.hostname.replace(/^www\./, '').replace(/^m\./, '');
-    if (host === 'youtu.be') return { platform: 'youtube', id: u.pathname.slice(1).split('/')[0] };
-    if (host.endsWith('youtube.com')) {
+    if (host === 'youtu.be') { const id = u.pathname.slice(1).split('/')[0]; if (/^[\w-]{11}$/.test(id)) return { platform: 'youtube', id }; }
+    if (host === 'youtube.com' || host === 'music.youtube.com') {
       const id = u.searchParams.get('v') || u.pathname.match(/\/(?:embed|shorts|live)\/([^/?]+)/)?.[1];
-      if (id) return { platform: 'youtube', id };
+      if (/^[\w-]{11}$/.test(id || '')) return { platform: 'youtube', id };
     }
     if (host === 'twitch.tv' || host === 'www.twitch.tv') {
       const match = u.pathname.match(/\/videos\/(\d+)/);
@@ -20,112 +21,199 @@ function parseArchive(input) {
   return null;
 }
 
-function loadScript(src, test) {
-  if (test()) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector('script[src="' + src + '"]');
-    if (existing) {
-      const timer = setInterval(() => { if (test()) { clearInterval(timer); resolve(); } }, 100);
-      setTimeout(() => { clearInterval(timer); reject(new Error('プレイヤーAPIを読み込めませんでした')); }, 15000);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = src;
-    script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('プレイヤーAPIの読み込みに失敗しました'));
-    document.head.appendChild(script);
-  });
-}
-
-function ArchivePlayer({ slot, index, onReady, onTime, onError, audioActive, onShowChat }) {
+function ArchivePlayer({ slot, startTime, onReady, onUnready, onError }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
+  const slotRef = useRef(slot);
+  slotRef.current = slot;
+  const initialTime = useRef(startTime);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
   const parsed = useMemo(() => parseArchive(slot.url), [slot.url]);
 
   useEffect(() => {
     if (!parsed || !hostRef.current) return;
-    let cancelled = false;
-    const nodeId = 'player-' + slot.id;
-    hostRef.current.innerHTML = '<div id="' + nodeId + '" class="player-mount"></div>';
+    const host = hostRef.current;
+    let cancelled = false, rawPlayer, readyTimer;
+    let registered = false;
+    setLoading(true);
+    setError('');
+    const mount = document.createElement('div');
+    mount.className = 'player-mount';
+    host.replaceChildren(mount);
+    const start = Math.max(0, Math.floor(initialTime.current || 0));
+    const fail = message => {
+      if (cancelled) return;
+      clearTimeout(readyTimer);
+      setError(message);
+      setLoading(false);
+      if (registered) { onUnready(slot.id, playerRef.current); registered = false; }
+      onError(slot.id, message);
+    };
+    const ready = api => {
+      if (cancelled || registered) return;
+      clearTimeout(readyTimer);
+      playerRef.current = api;
+      try {
+        api.setVolume(slotRef.current.volume ?? 70);
+        api.mute(slotRef.current.muted);
+      } catch {}
+      registered = true;
+      setError('');
+      setLoading(false);
+      onReady(slot.id, api, start);
+    };
     const setup = async () => {
       try {
         if (parsed.platform === 'youtube') {
-          await loadScript('https://www.youtube.com/iframe_api', () => !!window.YT?.Player);
+          await loadPlayerApi('https://www.youtube.com/iframe_api', () => typeof window.YT?.Player === 'function', 'onYouTubeIframeAPIReady');
           if (cancelled) return;
-          const player = new window.YT.Player(nodeId, {
+          readyTimer = setTimeout(() => fail('YouTubeプレイヤーの準備がタイムアウトしました'), 25000);
+          rawPlayer = new window.YT.Player(mount, {
             videoId: parsed.id,
-            width: '100%',
-            height: '100%',
-            playerVars: { playsinline: 1, rel: 0, cc_load_policy: 0, origin: window.location.origin },
+            width: '100%', height: '100%',
+            playerVars: { playsinline: 1, rel: 0, cc_load_policy: 0, origin: window.location.origin, start },
             events: {
-              onReady: () => {
-                playerRef.current = {
-                  getTime: () => player.getCurrentTime(),
-                  seek: s => player.seekTo(Math.max(0, s), true),
-                  play: () => player.playVideo(),
-                  pause: () => player.pauseVideo(),
-                  getState: () => player.getPlayerState(),
-                  mute: value => value ? player.mute() : player.unMute(),
-                  setVolume: value => player.setVolume(value),
-                };
-                onReady(slot.id, playerRef.current);
-                playerRef.current.mute(slot.muted); playerRef.current.setVolume(slot.volume ?? 70);
+              onReady: e => {
+                if (cancelled) return;
+                const p = e.target;
+                ready({
+                  getTime: () => p.getCurrentTime(), seek: s => p.seekTo(Math.max(0, s), true),
+                  play: () => p.playVideo(), pause: () => p.pauseVideo(),
+                  getState: () => p.getPlayerState(),
+                  mute: value => value ? p.mute() : p.unMute(),
+                  setVolume: value => p.setVolume(value),
+                });
               },
-              onError: e => onError(slot.id, 'YouTube再生エラー (' + e.data + ')'),
+              onError: e => fail('YouTube再生エラー (' + e.data + ')'),
             },
           });
         } else {
-          await loadScript('https://player.twitch.tv/js/embed/v1.js', () => !!window.Twitch?.Player);
+          await loadPlayerApi('https://player.twitch.tv/js/embed/v1.js', () => typeof window.Twitch?.Player === 'function');
           if (cancelled) return;
-          const parent = window.location.hostname || 'localhost';
-          const embed = new window.Twitch.Embed(nodeId, {
+          readyTimer = setTimeout(() => fail('Twitchプレイヤーの準備がタイムアウトしました'), 25000);
+          mount.id = 'player-' + slot.id;
+          rawPlayer = new window.Twitch.Player(mount.id, {
             width: '100%', height: '100%', video: parsed.id, autoplay: false,
-            muted: true, parent: [parent],
+            muted: true, parent: [window.location.hostname || 'localhost'],
+            time: toTwitchTime(start),
           });
-          embed.addEventListener(window.Twitch.Embed.VIDEO_READY, () => {
-            const player = embed.getPlayer();
-            playerRef.current = {
-              getTime: () => player.getCurrentTime(),
-              seek: s => player.seek(s),
-              play: () => player.play(),
-              pause: () => player.pause(),
-              getState: () => player.isPaused() ? 2 : 1,
-              mute: value => player.setMuted(value),
-              setVolume: value => player.setVolume(value / 100),
-            };
-            onReady(slot.id, playerRef.current);
-            playerRef.current.mute(slot.muted);
+          rawPlayer.addEventListener(window.Twitch.Player.READY, () => {
+            if (cancelled) return;
+            const p = rawPlayer;
+            ready({
+              getTime: () => p.getCurrentTime(), seek: s => p.seek(Math.max(0, s)),
+              play: () => p.play(), pause: () => p.pause(),
+              getState: () => p.isPaused() ? 2 : 1,
+              mute: value => p.setMuted(value), setVolume: value => p.setVolume(value / 100),
+            });
           });
         }
-      } catch (e) { if (!cancelled) onError(slot.id, e.message || '読み込みエラー'); }
+      } catch (e) { fail(e.message || '読み込みエラー'); }
     };
     setup();
     return () => {
       cancelled = true;
+      clearTimeout(readyTimer);
+      if (registered) onUnready(slot.id, playerRef.current);
+      try { rawPlayer?.destroy?.(); } catch {}
       try { playerRef.current?.pause(); } catch {}
       playerRef.current = null;
-      if (hostRef.current) hostRef.current.innerHTML = '';
+      host.replaceChildren();
     };
-  }, [slot.url, slot.id, onReady, onError]);
+  }, [parsed, slot.id, retry, onReady, onUnready, onError]);
 
   useEffect(() => {
-    playerRef.current?.mute(slot.muted);
-    playerRef.current?.setVolume?.(slot.volume ?? 70);
+    try {
+      playerRef.current?.setVolume(slot.volume ?? 70);
+      playerRef.current?.mute(slot.muted);
+    } catch {}
   }, [slot.muted, slot.volume]);
 
   return <div className="video-frame">
     <div className="player-host" ref={hostRef} />
-    {!parsed && <div className="player-placeholder"><span>▶</span><b>アーカイブURLを追加してください</b><small>YouTube または Twitch のVOD URL</small></div>}
-    <div className="video-overlay"><span>{'SYNC ' + (index + 1)}</span><span>{parsed?.platform?.toUpperCase() || 'EMPTY'}</span></div>
+    {!parsed && <div className="player-placeholder"><b>アーカイブURLを追加してください</b></div>}
+    {parsed && loading && <div className="player-loading">プレイヤーを読み込み中…</div>}
+    {parsed && error && <div className="player-placeholder player-error"><b>{error}</b>
+      <button onClick={() => { initialTime.current = startTime; setRetry(n => n + 1); }}>再読み込み</button>
+      <a href={sourceURL(parsed, startTime)} target="_blank" rel="noreferrer">元動画を開く ↗</a>
+    </div>}
   </div>;
 }
 
+const toTwitchTime = s => {
+  const t = Math.max(0, Math.floor(s || 0));
+  return Math.floor(t / 3600) + 'h' + Math.floor(t % 3600 / 60) + 'm' + (t % 60) + 's';
+};
+function sourceURL(parsed, seconds) {
+  const t = Math.max(0, Math.floor(seconds || 0));
+  return parsed.platform === 'youtube'
+    ? 'https://www.youtube.com/watch?v=' + encodeURIComponent(parsed.id) + '&t=' + t + 's'
+    : 'https://www.twitch.tv/videos/' + encodeURIComponent(parsed.id) + '?t=' + toTwitchTime(t);
+}
+
+function YouTubeChat({ parsed, currentTime }) {
+  const [messages, setMessages] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const listRef = useRef(null);
+  const fileRef = useRef(null);
+  const command = 'yt-dlp.exe --skip-download --write-subs --sub-langs live_chat -o "' + parsed.id + '.%(ext)s" "https://www.youtube.com/watch?v=' + parsed.id + '"';
+  useEffect(() => {
+    let cancelled = false;
+    loadChat(parsed.id).then(data => { if (!cancelled) setMessages(data || null); })
+      .catch(() => { if (!cancelled) setError('保存済みチャットを読み込めませんでした。'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [parsed.id]);
+  const visible = useMemo(() => messagesAt(messages || [], currentTime), [messages, currentTime]);
+  const last = visible.at(-1);
+  useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [last, messages]);
+  async function importFile(file) {
+    if (!file) return;
+    setLoading(true); setError('');
+    try {
+      const data = parseChatReplay(await file.text());
+      setMessages(data);
+      try { await saveChat(parsed.id, data); }
+      catch { setError('表示は可能ですが、ブラウザへの保存に失敗しました。更新後は再取り込みしてください。'); }
+    } catch (e) { setError(e.message || 'ファイルを読み込めませんでした。'); }
+    finally { setLoading(false); if (fileRef.current) fileRef.current.value = ''; }
+  }
+  return <div className="chat-replay replay-local">
+    <div className="chat-replay-tools">
+      <a href={sourceURL(parsed, currentTime)} target="_blank" rel="noreferrer">YouTubeで現在位置のチャットを開く ↗</a>
+      <input ref={fileRef} type="file" accept=".json,.jsonl" hidden onChange={e => importFile(e.target.files?.[0])} />
+      <div className="chat-file-actions">
+        <button disabled={loading} onClick={() => fileRef.current?.click()}>{messages ? '再取り込み' : 'チャットJSONを取り込む'}</button>
+        {messages && <button disabled={loading} onClick={async () => {
+          try { await deleteChat(parsed.id); setMessages(null); setError(''); }
+          catch { setError('保存済みチャットを削除できませんでした。'); }
+        }}>削除</button>}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {loading && <p>読み込み中…</p>}
+      {messages ? <p>{messages.length.toLocaleString()} 件　｜　{formatTime(currentTime)}</p> : !loading && <>
+        <p>過去のチャットはYouTubeの外部埋め込みに対応していません。yt-dlpでチャットのみ取得し、読み込むと再生位置に合わせて表示されます。</p>
+        <details><summary>チャットの取得方法（Windows）</summary><p>yt-dlp.exeのあるフォルダで次のコマンドを実行し、生成された .live_chat.json を選択してください。</p>
+          <code>{command}</code><button onClick={async () => { try { await navigator.clipboard.writeText(command); setCopied(true); } catch { setCopied(false); } }}>{copied ? 'コピー済み' : 'コマンドをコピー'}</button>
+        </details>
+      </>}
+    </div>
+    {messages && <div className="chat-message-list" ref={listRef} aria-label="再生位置のチャット">
+      {visible.length === 0 ? <p>この再生位置までにチャットはありません。</p> : visible.map((m, i) => <div className="chat-message" key={m.time + '-' + m.author + '-' + i}>
+        <time>{formatTime(m.time)}</time> <strong>{m.author}</strong> {m.donation && <span className="chat-donation">{m.donation} </span>}{m.body}
+      </div>)}
+    </div>}
+  </div>;
+}
 function ChatReplay({ slot, currentTime }) {
   const parsed = slot ? parseArchive(slot.url) : null;
-  if (!slot || !parsed) return <div className="chat-empty">表示するアーカイブを選択してください。</div>;
-  if (parsed.platform === 'youtube') return <div className="chat-replay"><iframe title="YouTubeチャットリプレイ" src={'https://www.youtube.com/live_chat_replay?v=' + parsed.id + '&embed_domain=' + window.location.hostname} allow="autoplay; encrypted-media" /><p>チャットリプレイが有効なライブアーカイブのみ表示できます。動画とコメントの位置がずれる場合があります。</p></div>;
-  return <div className="chat-empty"><b>Twitchの過去チャット</b><p>このVODのチャットリプレイを取得できるか確認しています。</p><p>現時点でTwitchは第三者向けの履歴取得APIを公開していません。TwitchDownloaderなどは非公開APIを利用していますが、GitHub Pages上のブラウザから安定して呼び出せる保証はありません。</p><a href={'https://www.twitch.tv/videos/' + parsed.id} target="_blank" rel="noreferrer">Twitch公式ページでチャットを確認 ↗</a></div>;
+  if (!parsed) return <div className="chat-empty">表示するアーカイブを選択してください。</div>;
+  if (parsed.platform === 'youtube') return <YouTubeChat key={parsed.id} parsed={parsed} currentTime={currentTime} />;
+  return <div className="chat-empty"><b>Twitchの過去チャット</b><p>Twitchのチャットリプレイは外部埋め込みに対応していません。</p><a href={sourceURL(parsed, currentTime)} target="_blank" rel="noreferrer">Twitch公式ページで現在位置のチャットを確認 ↗</a></div>;
 }
 
 function formatTime(seconds) {
@@ -143,34 +231,60 @@ function parseTime(value) {
 }
 
 export default function App() {
-  const [slots, setSlots] = useState(() => {
-    try { const saved = JSON.parse(localStorage.getItem(STORE_KEY)); if (saved?.slots?.length) return saved.slots; } catch {}
-    return [blankSlot()];
-  });
-  const [masterId, setMasterId] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(STORE_KEY))?.masterId || null; } catch { return null; }
-  });
+  const [initial] = useState(() => readSession());
+  const [slots, setSlots] = useState(initial.slots);
+  const [masterId, setMasterId] = useState(initial.masterId);
   const [urlInput, setUrlInput] = useState('');
-  const [time, setTime] = useState(0);
+  const [time, setTime] = useState(initial.positions[initial.masterId] || 0);
   const [status, setStatus] = useState('URLを追加してアーカイブ視聴を開始できます');
-  const [playersReady, setPlayersReady] = useState({});
-  const [chatSlotId, setChatSlotId] = useState(null);
-  const [chatVisible, setChatVisible] = useState(true);
+  const [chatSlotId, setChatSlotId] = useState(initial.chatSlotId);
+  const [chatVisible, setChatVisible] = useState(initial.chatVisible);
   const [menuOpen, setMenuOpen] = useState(false);
   const [audioActiveIds, setAudioActiveIds] = useState([]);
+  const [positions, setPositions] = useState(initial.positions);
+  const positionRef = useRef({ ...initial.positions });
+  const startupRef = useRef({});
   const players = useRef({});
   const syncBusy = useRef(false);
   const effectiveMaster = masterId && slots.some(s => s.id === masterId) ? masterId : slots[0]?.id;
+  const effectiveChat = slots.some(s => s.id === chatSlotId) ? chatSlotId : slots[0]?.id;
+  const sessionRef = useRef(null);
+  const storageErrorRef = useRef(false);
+  sessionRef.current = { slots, masterId: effectiveMaster, chatSlotId: effectiveChat, chatVisible };
+  const persist = useCallback(() => {
+    try {
+      writeSession(localStorage, { ...sessionRef.current, positions: positionRef.current });
+      storageErrorRef.current = false;
+    } catch {
+      if (!storageErrorRef.current) setStatus('ブラウザへの保存に失敗しました。ストレージの設定を確認してください。');
+      storageErrorRef.current = true;
+    }
+  }, []);
+  useEffect(persist, [slots, effectiveMaster, effectiveChat, chatVisible, persist]);
+  useEffect(() => {
+    const saveOnHide = () => {
+      if (document.visibilityState === 'hidden') persist();
+    };
+    window.addEventListener('pagehide', persist);
+    document.addEventListener('visibilitychange', saveOnHide);
+    return () => {
+      window.removeEventListener('pagehide', persist);
+      document.removeEventListener('visibilitychange', saveOnHide);
+    };
+  }, [persist]);
 
-  useEffect(() => { localStorage.setItem(STORE_KEY, JSON.stringify({ slots, masterId: effectiveMaster })); }, [slots, effectiveMaster, masterId]);
-
-  const registerPlayer = useCallback((id, player) => {
+  const registerPlayer = useCallback((id, player, start) => {
     players.current[id] = player;
-    setPlayersReady(prev => ({ ...prev, [id]: true }));
+    startupRef.current[id] = { start, until: Date.now() + 4000 };
     setStatus('プレイヤーを読み込みました');
   }, []);
+  const unregisterPlayer = useCallback((id, player) => {
+    if (players.current[id] === player) {
+      delete players.current[id];
+      delete startupRef.current[id];
+    }
+  }, []);
   const reportError = useCallback((id, message) => setStatus(message), []);
-  const reportTime = useCallback(() => {}, []);
 
   const playerSamples = useRef({});
   useEffect(() => {
@@ -187,11 +301,36 @@ export default function App() {
         try {
           const current = player.getTime();
           const state = player.getState?.();
-          if (!Number.isFinite(current)) return;
+          if (!Number.isFinite(current) || current < 0) return;
+          const startup = startupRef.current[slot.id];
+          if (startup) {
+            // Do not treat a delayed restore or an uninitialized zero as a user seek.
+            if (Math.abs(current - startup.start) <= 2 || state === 1 && now >= startup.until) {
+              delete startupRef.current[slot.id];
+              delete samples[slot.id];
+            } else if (now < startup.until || (current === 0 && state !== 1)) {
+              return;
+            } else {
+              delete startupRef.current[slot.id];
+              delete samples[slot.id];
+            }
+          }
           active.push({ id: slot.id, current, state, offset: slot.offset || 0 });
         } catch {}
       });
 
+      // Keep the last real position of every loaded archive, even while paused.
+      const nextPositions = { ...positionRef.current };
+      let changed = false;
+      active.forEach(item => {
+        const sec = Math.floor(item.current);
+        if (nextPositions[item.id] !== sec) { nextPositions[item.id] = sec; changed = true; }
+      });
+      if (changed && !syncBusy.current) {
+        positionRef.current = nextPositions;
+        setPositions(nextPositions);
+        persist();
+      }
       if (syncBusy.current) {
         active.forEach(item => { samples[item.id] = { time: item.current, state: item.state, at: now }; });
         return;
@@ -211,8 +350,8 @@ export default function App() {
           }
           if (item.state !== undefined && previous.state !== undefined &&
               (item.state === 1 || item.state === 2) &&
-              (previous.state === 1 || previous.state === 2) &&
-              item.state !== previous.state) {
+              (previous.state === 1 || previous.state === 2 || previous.state === 5 || previous.state === -1) &&
+              (item.state === 1 ? previous.state !== 1 : previous.state === 1)) {
             source = item;
             eventType = item.state === 1 ? 'play' : 'pause';
             break;
@@ -237,7 +376,10 @@ export default function App() {
           try {
             if (eventType === 'seek') {
               const target = source.current + item.offset - sourceOffset;
-              if (target >= 0) player.seek(target);
+              if (target >= 0) {
+                player.seek(target);
+                positionRef.current[item.id] = Math.floor(target);
+              }
             } else if (eventType === 'play') {
               player.play();
             } else {
@@ -245,6 +387,10 @@ export default function App() {
             }
           } catch {}
         });
+        if (eventType === 'seek') {
+          setPositions({ ...positionRef.current });
+          persist();
+        }
         setTimeout(() => { syncBusy.current = false; }, 850);
       }
 
@@ -256,7 +402,7 @@ export default function App() {
       }
     }, 300);
     return () => clearInterval(timer);
-  }, [effectiveMaster, slots]);
+  }, [effectiveMaster, slots, persist]);
 
   const updateSlot = (id, patch) => setSlots(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
   const addArchive = () => {
@@ -276,7 +422,9 @@ export default function App() {
   const removeSlot = id => {
     delete players.current[id];
     setSlots(prev => prev.filter(s => s.id !== id));
-    setPlayersReady(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
+    delete startupRef.current[id];
+    delete positionRef.current[id];
+    setPositions({ ...positionRef.current });
     if (masterId === id) setMasterId(null);
   };
 
@@ -287,8 +435,10 @@ export default function App() {
       const p = players.current[s.id];
       if (!p) return;
       const target = masterSeconds + s.offset - masterOffset;
-      if (target >= 0) { try { p.seek(target); } catch {} }
+      if (target >= 0) { try { p.seek(target); positionRef.current[s.id] = Math.floor(target); } catch {} }
     });
+    setPositions({ ...positionRef.current });
+    persist();
     setTime(masterSeconds);
     setTimeout(() => { syncBusy.current = false; }, 900);
   };
@@ -324,14 +474,15 @@ export default function App() {
       <div className="toolbar-hint">YouTube VOD・Twitch VOD に対応</div>
     </section>
     <section className="workspace">
-      <div className="workspace-layout">
+      <div className={'workspace-layout' + (chatVisible ? '' : ' chat-closed')}>
         <div className="video-area">
           <div className={'video-grid ' + layoutClass}>
             {slots.map((slot, index) => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id}>
-              <ArchivePlayer slot={slot} index={index} onReady={registerPlayer} onTime={reportTime} onError={reportError} />
+              <ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} />
               <div className="card-controls">
                 <input className="title-input" value={slot.title} onChange={e => updateSlot(slot.id, { title: e.target.value })} aria-label="配信者名" placeholder="配信者名 / メモ" />
                 <div className="card-actions">
+                  {parseArchive(slot.url) && <a className="source-link" href={sourceURL(parseArchive(slot.url), positions[slot.id])} target="_blank" rel="noreferrer" title={slot.url} aria-label="元の動画を開く">↗</a>}
                   <button className={slot.muted ? '' : 'sound-on'} onClick={() => updateSlot(slot.id, { muted: !slot.muted })}>{slot.muted ? 'ミュート' : '音声ON'}</button>
                   <input className="volume-slider" aria-label="音量" type="range" min="0" max="100" value={slot.volume ?? 70} onChange={e => updateSlot(slot.id, { volume: Number(e.target.value), muted: Number(e.target.value) === 0 })} />
                   <span className="volume-value">{slot.volume ?? 70}%</span>
@@ -346,10 +497,10 @@ export default function App() {
         </div>
         {chatVisible ? <aside className="chat-panel">
           <div className="chat-panel-head"><div><span className="eyebrow">CHAT REPLAY</span><h2>コメント欄</h2></div><button onClick={() => setChatVisible(false)}>閉じる</button></div>
-          <select aria-label="コメントを表示するアーカイブ" value={slots.some(s => s.id === chatSlotId) ? chatSlotId : (slots[0]?.id || '')} onChange={e => setChatSlotId(e.target.value)}>
+          <select aria-label="コメントを表示するアーカイブ" value={effectiveChat || ''} onChange={e => setChatSlotId(e.target.value)}>
             {slots.map((slot, i) => <option key={slot.id} value={slot.id}>{i + 1}. {slot.title || 'アーカイブ ' + (i + 1)}</option>)}
           </select>
-          <ChatReplay slot={slots.find(s => s.id === (slots.some(x => x.id === chatSlotId) ? chatSlotId : slots[0]?.id))} currentTime={time} />
+          <ChatReplay slot={slots.find(s => s.id === effectiveChat)} currentTime={positions[effectiveChat] || 0} />
         </aside> : <button className="show-chat-button" onClick={() => setChatVisible(true)}>コメント欄を表示</button>}
       </div>
     </section>

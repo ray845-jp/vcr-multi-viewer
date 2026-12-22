@@ -44,3 +44,13 @@ footer{flex:0 0 auto;padding:7px 0 0;font-size:8px}
 @media(max-width:650px){.workspace-layout{grid-template-columns:minmax(0,1fr) 190px;gap:5px}.chat-panel-head{padding:7px}.chat-panel select{margin:6px}.chat-empty{padding:8px;font-size:10px}.card-actions{gap:2px}.volume-slider{width:42px}.volume-value{display:none}.offset-row{display:none}.sync-dock{padding:7px}.top-meta{display:none}}
 
 .workspace-layout > .add-tile{display:none}
+
+/* Keep the chat panel inside the two-column workspace. */
+.video-area{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.video-area .video-grid{flex:1 1 auto;min-height:0}
+.video-area .add-tile{flex:0 0 auto}
+.workspace-layout{grid-template-columns:minmax(0,1fr) clamp(245px,24vw,360px)}
+.chat-panel{grid-column:2;grid-row:1;min-width:0}
+.show-chat-button{align-self:start;background:#e6bd35;color:#201b08;border:1px solid #f0d05b;border-radius:7px;padding:9px 12px;font-weight:700;cursor:pointer}
+@media(max-width:900px){.workspace-layout{grid-template-columns:minmax(0,1fr) 235px}}
+@media(max-width:650px){.workspace-layout{grid-template-columns:minmax(0,1fr) 190px}}

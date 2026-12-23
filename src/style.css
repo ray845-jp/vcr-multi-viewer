@@ -155,3 +155,17 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .local-label{font-size:9px;color:#c2a9ff;white-space:nowrap}
 .toolbar .local-add-button{flex:0 0 auto;padding:5px 8px;white-space:nowrap;font-size:11px}
 .local-menu{width:min(600px,calc(100vw - 16px))}
+
+/* Two independent chat replays, with compact headers and optional tools. */
+.dual-chat{grid-column:2;grid-row:1;display:grid;grid-template-rows:repeat(2,minmax(0,1fr));gap:5px;min-height:0;min-width:0;height:100%}
+.dual-chat .chat-panel{height:auto;min-height:0}
+.compact-chat .chat-panel-head{padding:3px 5px;gap:4px;min-height:28px}
+.compact-chat .chat-panel-head select{flex:1;width:0;margin:0;padding:3px 4px;font-size:12px}
+.compact-chat .chat-panel-head h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.compact-chat .chat-panel-head button{padding:3px 6px;font-size:11px;white-space:nowrap}
+.compact-chat .chat-replay-tools{padding:2px 6px;max-height:45%}
+.compact-chat .chat-replay-tools p{margin:2px 0;font-size:10px}
+.compact-chat:not(.tools-open) .chat-replay-tools>a,.compact-chat:not(.tools-open) .chat-file-actions{display:none}
+.compact-chat .chat-file-actions{margin-top:3px;gap:3px}
+.compact-chat .chat-replay-tools button{padding:3px 5px;font-size:10px}
+.sync-notice:not(.editing){position:fixed;bottom:8px;left:8px;z-index:100;max-width:min(600px,90vw);border:1px solid #485468;border-radius:5px;box-shadow:0 2px 8px #0006}

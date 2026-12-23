@@ -377,7 +377,7 @@ function YouTubeChat({ parsed, currentTime }) {
     </div>}
   </div>;
 }
-function LocalArchivePlayer({slot,startTime,onReady,onUnready,onError,onTransport,onBlocked}) {
+function LocalArchivePlayer({slot,startTime,onReady,onUnready,onError,onTransport,onBlocked,onKeyboardSeek}) {
   const id=localId(slot.url);
   const videoRef=useRef(null), apiRef=useRef(null), startRef=useRef(startTime);
   startRef.current=startTime;
@@ -435,6 +435,24 @@ function LocalArchivePlayer({slot,startTime,onReady,onUnready,onError,onTranspor
   useEffect(()=>{
     const v=videoRef.current;if(v){v.muted=Boolean(slot.muted);v.volume=Math.max(0,Math.min(1,(slot.volume??70)/100));}
   },[src,slot.muted,slot.volume]);
+  // Override native 5-second arrow shortcuts only on the hovered local video.
+  useEffect(()=>{
+    const onKeyDown=event=>{
+      if(event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+      if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+      if(event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'))return;
+      const v=videoRef.current;
+      if(!v||!apiRef.current||v.readyState<1||!v.matches(':hover'))return;
+      const duration=v.duration;
+      if(!Number.isFinite(duration)||!Number.isFinite(v.currentTime))return;
+      const target=Math.max(0,Math.min(duration,v.currentTime+(event.key==='ArrowLeft'?-10:10)));
+      event.preventDefault();
+      event.stopPropagation();
+      if(target!==v.currentTime)onKeyboardSeek(slot.id,target);
+    };
+    window.addEventListener('keydown',onKeyDown,true);
+    return ()=>window.removeEventListener('keydown',onKeyDown,true);
+  },[slot.id,onKeyboardSeek]);
   const authorize=async()=>{
     try{
       if(await record.dir.requestPermission({mode:'read'})!=='granted')throw Error('読み取りが許可されませんでした。');
@@ -442,7 +460,11 @@ function LocalArchivePlayer({slot,startTime,onReady,onUnready,onError,onTranspor
     }catch(e){setError(e.message||'読み取り許可に失敗しました。');}
   };
   return <div className="video-frame">
-    {src && <video key={src} className="local-video" ref={videoRef} src={src} controls playsInline preload="metadata" />}
+    {src && <video key={src} className="local-video" ref={videoRef} src={src} controls playsInline preload="metadata"
+      tabIndex={0} onPointerEnter={e=>{
+        // An embedded player can retain keyboard focus across frames.
+        if(document.activeElement instanceof HTMLIFrameElement)e.currentTarget.focus({preventScroll:true});
+      }} />}
     {!src && !error && !needsPermission && <div className="player-loading">ローカル動画を読み込み中…</div>}
     {(error||needsPermission) && <div className="player-placeholder player-error">
       <b>{error||'ローカル動画の読み取り許可が必要です。'}</b>
@@ -600,6 +622,37 @@ export default function App() {
     }
   }, []);
   const reportError = useCallback((id, message) => setStatus(message), []);
+
+  // Explicit keyboard seeks bypass the polling lock so successive presses
+  // keep all loaded archives in sync, while calibration remains independent.
+  const onKeyboardSeek = useCallback((id, target) => {
+    const { slots: currentSlots, masterId: currentMaster } = sessionRef.current;
+    const source = currentSlots.find(s => s.id === id);
+    if (!source || !players.current[id] || !Number.isFinite(target)) return;
+    const editing = calibrationRef.current;
+    const sourceOffset = source.offset || 0;
+    if (!editing) syncBusy.current = Date.now() + 1800;
+    for (const s of currentSlots) {
+      if (editing && s.id !== id) continue;
+      const p = players.current[s.id];
+      if (!p) continue;
+      const next = s.id === id ? target : target + (s.offset || 0) - sourceOffset;
+      if (next < 0) continue;
+      try {
+        transportRef.current.seek(s.id);
+        p.seek(next);
+        delete startupRef.current[s.id];
+        delete playerSamples.current[s.id];
+        positionRef.current[s.id] = Math.floor(next);
+      } catch {}
+    }
+    setPositions({ ...positionRef.current });
+    persist();
+    if (!editing || currentMaster === id) {
+      const masterOffset = currentSlots.find(s => s.id === currentMaster)?.offset || 0;
+      setTime(Math.max(0, target - sourceOffset + masterOffset));
+    }
+  }, [persist]);
 
   useEffect(() => {
     playerSamples.current = {};
@@ -941,7 +994,7 @@ export default function App() {
         <div className="video-area">
           <div className={'video-grid ' + layoutClass}>
             {[...slots].sort((a,b)=>a.id.localeCompare(b.id)).map(slot => <article className={'video-card ' + (audioActiveIds.includes(slot.id) ? 'audio-active' : '')} key={slot.id} style={{order:slots.findIndex(s=>s.id===slot.id)}}>
-              {localId(slot.url)?<LocalArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked}/>:<ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} onName={onName} />}
+              {localId(slot.url)?<LocalArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} onKeyboardSeek={onKeyboardSeek}/>:<ArchivePlayer slot={slot} startTime={positions[slot.id] || 0} onReady={registerPlayer} onUnready={unregisterPlayer} onError={reportError} onTransport={onTransport} onBlocked={onBlocked} onName={onName} />}
               <div className="card-controls">
                 {calibrating && <span className={'calibration-label'+(slot.id===effectiveMaster?' reference':'')}>{slot.id===effectiveMaster?'基準':'調整'}</span>}
                 <button className="move-earlier" disabled={slots[0]?.id===slot.id || calibrating} title="ひとつ前へ移動" aria-label={(slot.title || '動画')+'をひとつ前へ移動'} onClick={()=>setSlots(prev=>moveEarlier(prev,slot.id))}>←</button>

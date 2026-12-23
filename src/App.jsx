@@ -543,6 +543,9 @@ export default function App() {
   const [time, setTime] = useState(initial.positions[initial.masterId] || 0);
   const [status, setStatus] = useState('URLを追加してアーカイブ視聴を開始できます');
   const [chatSlotId, setChatSlotId] = useState(initial.chatSlotId);
+  const [upperChatId,setUpperChatId]=useState(()=>{try{return localStorage.getItem('vcr-upper-chat')||'';}catch{return '';}});
+  const [chatToolsOpen,setChatToolsOpen]=useState({});
+  useEffect(()=>{try{localStorage.setItem('vcr-upper-chat',upperChatId);}catch{}},[upperChatId]);
   const [chatVisible, setChatVisible] = useState(initial.chatVisible);
   const [menuOpen, setMenuOpen] = useState(false);
   const [manageOpen,setManageOpen]=useState(false);
@@ -1015,16 +1018,19 @@ export default function App() {
           </div>
 
         </div>
-        {chatVisible ? <aside className="chat-panel">
-          <div className="chat-panel-head"><div><span className="eyebrow">CHAT REPLAY</span><h2>コメント欄</h2></div><button onClick={() => setChatVisible(false)}>閉じる</button></div>
-          <ChatReplay slot={slots.find(s => s.id === effectiveChat)} currentTime={positions[effectiveChat] || 0} />
-          <div className="chat-panel-footer">
-            <select aria-label="コメントを表示するアーカイブ" value={effectiveChat || ''} onChange={e => setChatSlotId(e.target.value)} disabled={!slots.some(s=>s.url)}>
-              {slots.length===0 && <option value="">アーカイブなし</option>}
-              {slots.map((slot, i) => <option key={slot.id} value={slot.id}>{i + 1}. {slot.title || 'アーカイブ ' + (i + 1)}</option>)}
-            </select>
-          </div>
-        </aside> : <button className="show-chat-button" onClick={() => setChatVisible(true)}>コメント欄を表示</button>}
+        {chatVisible ? <div className="dual-chat">
+          {[{key:'upper',id:upperChatId},{key:'lower',id:effectiveChat}].map(panel=><aside key={panel.key} className={'chat-panel compact-chat '+(chatToolsOpen[panel.key]?'tools-open':'')}>
+            <div className="chat-panel-head">
+              {panel.key==='upper'?<select aria-label="右上のコメント欄" value={slots.some(s=>s.id===upperChatId&&s.url)?upperChatId:''} onChange={e=>setUpperChatId(e.target.value)}>
+                <option value="">コメント欄（上）を選択</option>
+                {slots.filter(s=>s.url).map(s=><option key={s.id} value={s.id}>{slots.indexOf(s)+1}. {s.title||'アーカイブ'}</option>)}
+              </select>:<h2>{slots.find(s=>s.id===effectiveChat)?.title||'コメント欄（下）'}</h2>}
+              <button title="コメント取得設定" aria-expanded={!!chatToolsOpen[panel.key]} onClick={()=>setChatToolsOpen(v=>({...v,[panel.key]:!v[panel.key]}))}>⚙</button>
+              {panel.key==='upper'&&<button onClick={()=>setChatVisible(false)}>閉じる</button>}
+            </div>
+            <ChatReplay slot={slots.find(s=>s.id===panel.id)} currentTime={positions[panel.id]||0}/>
+          </aside>)}
+        </div> : <button className="show-chat-button" onClick={() => setChatVisible(true)}>コメント欄を表示</button>}
       </div>
     </section>
 
